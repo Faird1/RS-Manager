@@ -1,0 +1,10 @@
+target/
+node_modules/
+ui/dist/
+crates/lool-tauri/gen/
+.DS_Store
+*.apk
+*.aab
+*.keystore
+*.jks
+keystore.properties
