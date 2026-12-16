@@ -90,20 +90,68 @@ jobs:
           chmod +x scripts/init-android.sh
           ./scripts/init-android.sh
 
-      - name: Build Android APK (aarch64 debug-signed)
+      - name: Build Android APK (aarch64 release)
         working-directory: crates/rs-tauri
-        run: tauri android build --apk --debug --target aarch64 --ci
+        run: tauri android build --apk --target aarch64 --ci
 
-      - name: Package APK
+      - name: Zipalign and Sign Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
-          APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | sort | head -n 1)"
+          if [ -z "$APK_SRC" ]; then
+            APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+          fi
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "No APK generated" >&2
             exit 1
           fi
-          cp "$APK_SRC" crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk
-          ls -lh crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk
+          echo "Selected APK: $APK_SRC"
+
+          ALIGNED_APK="/tmp/rs-manager-aligned.apk"
+          FINAL_APK="crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk"
+          KEYSTORE_PATH="/tmp/rs-manager-release.jks"
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-rsmanager}"
+          KEYSTORE_PASS="${ANDROID_KEYSTORE_PASS:-rsmanager123}"
+          KEY_PASS="${ANDROID_KEY_PASS:-$KEYSTORE_PASS}"
+
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$APK_SRC" "$ALIGNED_APK"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "Decoding signing keystore from ANDROID_KEYSTORE_BASE64 secret..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set; generating release signing keystore..."
+            rm -f "$KEYSTORE_PATH"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "$KEY_ALIAS" \
+              -storepass "$KEYSTORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=RS Manager, OU=FOSS, O=RS Manager, L=Internet, S=Net, C=US"
+          fi
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --out "$FINAL_APK" \
+            "$ALIGNED_APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$FINAL_APK"
+          ls -lh "$FINAL_APK"
+          rm -f "$ALIGNED_APK" "$KEYSTORE_PATH"
 
       - name: Publish APK to rolling GitHub Release (latest-apk)
         if: github.event_name != 'pull_request'
@@ -111,13 +159,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK_FILE="crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk"
+          APK_SIZE="$(du -h "$APK_FILE" | cut -f1)"
           RELEASE_TAG="latest-apk"
           RELEASE_TITLE="RS Manager — Latest Android APK"
           DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/rs-manager-v0.1.0-arm64.apk"
           RELEASE_NOTES="$(cat <<EOF
-          Автоматическая сборка **RS Manager** (Android \`arm64-v8a\`, Material Design 3).
+          Автоматическая **Release**-сборка **RS Manager** (Android \`arm64-v8a\`, Material Design 3, подписанный APK).
 
-          - **Прямая ссылка на скачивание:** [${APK_FILE##*/}](${DOWNLOAD_URL})
+          - **Прямая ссылка на скачивание:** [${APK_FILE##*/}](${DOWNLOAD_URL}) (${APK_SIZE})
           - **Коммит:** \`${GITHUB_SHA}\`
           - **Сборка:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           EOF
@@ -140,7 +189,7 @@ jobs:
           fi
 
           {
-            echo "### RS Manager Android APK готов"
+            echo "### RS Manager Android Release APK готов (${APK_SIZE})"
             echo ""
             echo "- **Прямая ссылка на скачивание APK:** ${DOWNLOAD_URL}"
             echo "- **Страница релиза:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"

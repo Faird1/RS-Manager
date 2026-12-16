@@ -7,6 +7,20 @@ import {
   type FormEvent,
 } from "react";
 import {
+  AlertCircle,
+  Check,
+  ChevronRight,
+  Copy,
+  Cpu,
+  FileCode2,
+  Languages,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  X,
+} from "lucide-react";
+import {
   disassemble_dex_class,
   list_dex_classes,
   replace_dex_strings,
@@ -288,10 +302,7 @@ function tokenizeSmaliLine(line: string): SmaliToken[] {
 
     // Read word chunk until whitespace, quote, comment, or delimiter
     let end = i;
-    while (
-      end < len &&
-      !/[\s"'#,{}()[\]=]/.test(line[end])
-    ) {
+    while (end < len && !/[\s"'#,{}()[\]=]/.test(line[end])) {
       end += 1;
     }
     const word = line.slice(i, end);
@@ -319,7 +330,10 @@ function tokenizeSmaliLine(line: string): SmaliToken[] {
     } else if (/^[vp]\d+$/.test(word)) {
       expectingEndTarget = false;
       pushToken("register", word);
-    } else if (/^-?0x[0-9a-fA-F]+[lLsStT]?$/.test(word) || /^-?\d+[lLfFdD]?$/.test(word)) {
+    } else if (
+      /^-?0x[0-9a-fA-F]+[lLsStT]?$/.test(word) ||
+      /^-?\d+[lLfFdD]?$/.test(word)
+    ) {
       expectingEndTarget = false;
       pushToken("number", word);
     } else {
@@ -346,121 +360,14 @@ function compareDexNames(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function classKey(cls: Pick<DexClassSummary, "dex_name" | "class_descriptor">): string {
+function classKey(
+  cls: Pick<DexClassSummary, "dex_name" | "class_descriptor">,
+): string {
   return `${cls.dex_name}::${cls.class_descriptor}`;
 }
 
 function stringHitKey(hit: DexStringHit): string {
   return `${hit.dex_name}#${hit.index}`;
-}
-
-function CheckMarkIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M5 12.5 9.8 17.3 19 8"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function SearchIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.9" />
-      <path d="m16 16 4.2 4.2" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ChevronIcon({ expanded, size = 15 }: { expanded: boolean; size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      style={{
-        transform: expanded ? "rotate(90deg)" : "rotate(0deg)",
-        transition: "transform 0.14s ease",
-        flexShrink: 0,
-      }}
-    >
-      <path
-        d="m9 6 6 6-6 6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function CopyIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="1.8" />
-      <path
-        d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function RefreshIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M20 11a8 8 0 1 0-2.1 5.4M20 4.5V11h-6.5"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function CodeClassIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function StringPatchIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M5 7h14M5 12h9M5 17h6"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-      <path
-        d="m16.5 13.5 3 3-4.5 4.5H12v-3l4.5-4.5Z"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -504,8 +411,12 @@ export function DexExplorerTab({
   const [selectedDexFilter, setSelectedDexFilter] = useState<string>("ALL");
   const [classesLoading, setClassesLoading] = useState(false);
   const [classesError, setClassesError] = useState<string | null>(null);
-  const [expandedPackages, setExpandedPackages] = useState<Record<string, boolean>>({});
-  const [selectedClass, setSelectedClass] = useState<DexClassSummary | null>(null);
+  const [expandedPackages, setExpandedPackages] = useState<
+    Record<string, boolean>
+  >({});
+  const [selectedClass, setSelectedClass] = useState<DexClassSummary | null>(
+    null,
+  );
   const [smaliCode, setSmaliCode] = useState<string | null>(null);
   const [smaliLoading, setSmaliLoading] = useState(false);
   const [smaliError, setSmaliError] = useState<string | null>(null);
@@ -524,7 +435,9 @@ export function DexExplorerTab({
     regex: boolean;
   } | null>(null);
   const [stringDexFilter, setStringDexFilter] = useState<string>("ALL");
-  const [selectedStringKey, setSelectedStringKey] = useState<string | null>(null);
+  const [selectedStringKey, setSelectedStringKey] = useState<string | null>(
+    null,
+  );
 
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
@@ -542,6 +455,7 @@ export function DexExplorerTab({
   const smaliReqIdRef = useRef(0);
   const stringReqIdRef = useRef(0);
   const replaceInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const smaliPaneRef = useRef<HTMLElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   // Reset state when apkPath changes
@@ -641,6 +555,14 @@ export function DexExplorerTab({
       setSmaliLoading(true);
       setSmaliError(null);
       setCopiedSmali(false);
+      if (typeof window !== "undefined" && window.innerWidth <= 860) {
+        window.requestAnimationFrame(() => {
+          smaliPaneRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        });
+      }
       try {
         const code = await disassemble_dex_class(
           apkPath,
@@ -654,7 +576,10 @@ export function DexExplorerTab({
         const msg = formatApiError(err);
         setSmaliError(msg);
         setSmaliCode(null);
-        onNotify("error", `Не удалось дизассемблировать ${cls.simple_name}: ${msg}`);
+        onNotify(
+          "error",
+          `Не удалось дизассемблировать ${cls.simple_name}: ${msg}`,
+        );
       } finally {
         if (reqId === smaliReqIdRef.current) {
           setSmaliLoading(false);
@@ -975,8 +900,8 @@ export function DexExplorerTab({
             className={`dex-segmented__btn ${subView === "classes" ? "is-selected" : ""}`}
             onClick={() => setSubView("classes")}
           >
-            {subView === "classes" ? <CheckMarkIcon size={15} /> : <CodeClassIcon size={15} />}
-            <span>Классы и Smali</span>
+            {subView === "classes" ? <Check size={14} /> : <FileCode2 size={14} />}
+            <span>Классы / Smali</span>
             {classes.length > 0 && (
               <span className="dex-segmented__badge">{classes.length}</span>
             )}
@@ -988,8 +913,8 @@ export function DexExplorerTab({
             className={`dex-segmented__btn ${subView === "strings" ? "is-selected" : ""}`}
             onClick={() => setSubView("strings")}
           >
-            {subView === "strings" ? <CheckMarkIcon size={15} /> : <StringPatchIcon size={15} />}
-            <span>Строки DEX (Патчер)</span>
+            {subView === "strings" ? <Check size={14} /> : <Languages size={14} />}
+            <span>Строки / Патч</span>
             {hasSearchedStrings && (
               <span className="dex-segmented__badge">{stringHits.length}</span>
             )}
@@ -997,11 +922,16 @@ export function DexExplorerTab({
         </div>
 
         <div className="dex-tab__meta" title={apkPath}>
-          <span className="dex-meta-pill">DEX++</span>
-          <span className="dex-meta-filename">{getPathBasename(apkPath)}</span>
+          <span className="dex-meta-pill">
+            <Cpu size={12} />
+            <span>DEX</span>
+          </span>
+          <span className="dex-meta-filename mono">
+            {getPathBasename(apkPath)}
+          </span>
           {dexChipList.length > 0 && (
             <span className="dex-meta-count">
-              {pluralizeRu(dexChipList.length, "DEX-файл", "DEX-файла", "DEX-файлов")}
+              {pluralizeRu(dexChipList.length, "DEX", "DEX", "DEX")}
             </span>
           )}
         </div>
@@ -1014,15 +944,15 @@ export function DexExplorerTab({
           <div className="dex-toolbar-card">
             <div className="dex-search-row">
               <div className="dex-input-wrap">
-                <span className="dex-input-icon">
-                  <SearchIcon size={16} />
+                <span className="dex-input-icon" aria-hidden="true">
+                  <Search size={15} />
                 </span>
                 <input
                   type="text"
                   className="dex-input"
                   value={classQuery}
                   onChange={(e) => setClassQuery(e.target.value)}
-                  placeholder="Поиск по имени класса, пакету или дескриптору..."
+                  placeholder="Поиск класса, пакета или дескриптора..."
                   aria-label="Поиск классов DEX"
                 />
                 {classQuery && (
@@ -1033,7 +963,7 @@ export function DexExplorerTab({
                     aria-label="Очистить поиск"
                     title="Очистить"
                   >
-                    ×
+                    <X size={14} />
                   </button>
                 )}
               </div>
@@ -1045,19 +975,23 @@ export function DexExplorerTab({
                 disabled={classesLoading}
                 title="Обновить список классов"
               >
-                <RefreshIcon size={15} />
+                <RefreshCw size={14} />
                 <span>Обновить</span>
               </button>
             </div>
 
             {/* DEX Filter Chips */}
-            <div className="dex-chips-row" role="group" aria-label="Фильтр по DEX-файлам">
+            <div
+              className="dex-chips-row"
+              role="group"
+              aria-label="Фильтр по DEX-файлам"
+            >
               <button
                 type="button"
                 className={`dex-chip ${selectedDexFilter === "ALL" ? "is-selected" : ""}`}
                 onClick={() => setSelectedDexFilter("ALL")}
               >
-                {selectedDexFilter === "ALL" && <CheckMarkIcon size={14} />}
+                {selectedDexFilter === "ALL" && <Check size={13} />}
                 <span>Все</span>
                 <span className="dex-chip__count">{classes.length}</span>
               </button>
@@ -1071,7 +1005,7 @@ export function DexExplorerTab({
                     className={`dex-chip ${isSelected ? "is-selected" : ""}`}
                     onClick={() => setSelectedDexFilter(dexName)}
                   >
-                    {isSelected && <CheckMarkIcon size={14} />}
+                    {isSelected && <Check size={13} />}
                     <span className="mono">{dexName}</span>
                     <span className="dex-chip__count">{count}</span>
                   </button>
@@ -1083,11 +1017,20 @@ export function DexExplorerTab({
           {/* Split Workspace: Package/Class Tree + Smali Viewer */}
           <div className="dex-split-classes">
             {/* Left: Package Tree */}
-            <section className="dex-pane dex-tree-pane" aria-label="Дерево классов DEX">
+            <section
+              className="dex-pane dex-tree-pane"
+              aria-label="Дерево классов DEX"
+            >
               <div className="dex-pane__header">
                 <span className="dex-pane__title">
-                  {pluralizeRu(packageGroups.length, "пакет", "пакета", "пакетов")} •{" "}
-                  {pluralizeRu(filteredClasses.length, "класс", "класса", "классов")}
+                  {pluralizeRu(packageGroups.length, "пакет", "пакета", "пакетов")}{" "}
+                  •{" "}
+                  {pluralizeRu(
+                    filteredClasses.length,
+                    "класс",
+                    "класса",
+                    "классов",
+                  )}
                 </span>
                 {packageGroups.length > 0 && (
                   <div className="dex-pane__actions">
@@ -1117,14 +1060,18 @@ export function DexExplorerTab({
                   </div>
                 ) : classesError ? (
                   <div className="dex-error-box">
-                    <strong>Не удалось прочитать классы DEX</strong>
+                    <strong className="dex-error-head">
+                      <AlertCircle size={15} />
+                      <span>Не удалось прочитать классы DEX</span>
+                    </strong>
                     <p>{classesError}</p>
                     <button
                       type="button"
                       className="dex-tonal-btn"
                       onClick={() => void fetchClasses(classQuery.trim())}
                     >
-                      Повторить
+                      <RefreshCw size={14} />
+                      <span>Повторить</span>
                     </button>
                   </div>
                 ) : packageGroups.length === 0 ? (
@@ -1150,23 +1097,34 @@ export function DexExplorerTab({
                 ) : (
                   <div className="dex-pkg-list">
                     {packageGroups.map((group) => {
-                      const isExpanded = Boolean(expandedPackages[group.packageName]);
+                      const isExpanded = Boolean(
+                        expandedPackages[group.packageName],
+                      );
                       return (
-                        <div key={group.packageName || "__default__"} className="dex-pkg-group">
+                        <div
+                          key={group.packageName || "__default__"}
+                          className="dex-pkg-group"
+                        >
                           <button
                             type="button"
                             className="dex-pkg-header"
                             aria-expanded={isExpanded}
                             onClick={() => togglePackage(group.packageName)}
                           >
-                            <ChevronIcon expanded={isExpanded} />
+                            <ChevronRight
+                              size={15}
+                              className={`dex-chevron ${isExpanded ? "is-open" : ""}`}
+                              aria-hidden="true"
+                            />
                             <span
                               className="dex-pkg-name mono"
                               title={group.displayName}
                             >
                               {group.displayName}
                             </span>
-                            <span className="dex-pkg-count">{group.classes.length}</span>
+                            <span className="dex-pkg-count">
+                              {group.classes.length}
+                            </span>
                           </button>
 
                           {isExpanded && (
@@ -1186,11 +1144,12 @@ export function DexExplorerTab({
                                       <span className="dex-class-name mono">
                                         {cls.simple_name}
                                       </span>
-                                      {selectedDexFilter === "ALL" && dexChipList.length > 1 && (
-                                        <span className="dex-mini-tag mono">
-                                          {cls.dex_name}
-                                        </span>
-                                      )}
+                                      {selectedDexFilter === "ALL" &&
+                                        dexChipList.length > 1 && (
+                                          <span className="dex-mini-tag mono">
+                                            {cls.dex_name}
+                                          </span>
+                                        )}
                                     </div>
                                     <div className="dex-class-row__meta">
                                       {cls.access_flags && (
@@ -1225,13 +1184,18 @@ export function DexExplorerTab({
             </section>
 
             {/* Right: Smali Disassembler Viewer */}
-            <section className="dex-pane dex-smali-pane" aria-label="Просмотрщик Smali">
+            <section
+              ref={smaliPaneRef}
+              className="dex-pane dex-smali-pane"
+              aria-label="Просмотрщик Smali"
+            >
               {!selectedClass ? (
                 <div className="dex-state-box dex-state-box--tall">
-                  <CodeClassIcon size={32} />
+                  <FileCode2 size={28} />
                   <strong>Выберите класс для дизассемблирования</strong>
                   <span>
-                    Нажмите на любой класс в дереве слева, чтобы просмотреть байткод Smali
+                    Нажмите на любой класс в дереве, чтобы просмотреть байткод
+                    Smali
                   </span>
                 </div>
               ) : (
@@ -1242,9 +1206,13 @@ export function DexExplorerTab({
                         <strong className="dex-smali-classname mono">
                           {selectedClass.simple_name}
                         </strong>
-                        <span className="dex-mini-tag mono">{selectedClass.dex_name}</span>
+                        <span className="dex-mini-tag mono">
+                          {selectedClass.dex_name}
+                        </span>
                         {selectedClass.access_flags && (
-                          <span className="dex-flag-pill">{selectedClass.access_flags}</span>
+                          <span className="dex-flag-pill">
+                            {selectedClass.access_flags}
+                          </span>
                         )}
                       </div>
                       <div
@@ -1256,15 +1224,20 @@ export function DexExplorerTab({
                           ? ` extends ${selectedClass.superclass}`
                           : ""}
                       </div>
-                      <div className="dex-smali-stats">
-                        <span>Полей: {selectedClass.field_count}</span>
+                      <div className="dex-smali-stats mono">
+                        <span>F:{selectedClass.field_count}</span>
                         <span>•</span>
-                        <span>Методов: {selectedClass.method_count}</span>
+                        <span>M:{selectedClass.method_count}</span>
                         {smaliCode !== null && (
                           <>
                             <span>•</span>
                             <span>
-                              {pluralizeRu(smaliLines.length, "строка", "строки", "строк")}
+                              {pluralizeRu(
+                                smaliLines.length,
+                                "строка",
+                                "строки",
+                                "строк",
+                              )}
                             </span>
                           </>
                         )}
@@ -1273,6 +1246,11 @@ export function DexExplorerTab({
 
                     <div className="dex-smali-controls">
                       <div className="dex-smali-search">
+                        <Search
+                          size={14}
+                          className="dex-smali-search__icon"
+                          aria-hidden="true"
+                        />
                         <input
                           type="text"
                           className="dex-smali-search__input"
@@ -1282,7 +1260,7 @@ export function DexExplorerTab({
                           aria-label="Поиск внутри Smali"
                         />
                         {normalizedSmaliFilter && (
-                          <span className="dex-smali-search__count">
+                          <span className="dex-smali-search__count mono">
                             {smaliMatchCount}
                           </span>
                         )}
@@ -1294,8 +1272,8 @@ export function DexExplorerTab({
                         onClick={() => void handleCopySmali()}
                         disabled={!smaliCode || smaliLoading}
                       >
-                        {copiedSmali ? <CheckMarkIcon size={15} /> : <CopyIcon size={15} />}
-                        <span>{copiedSmali ? "Скопировано" : "Копировать Smali"}</span>
+                        {copiedSmali ? <Check size={14} /> : <Copy size={14} />}
+                        <span>{copiedSmali ? "Скопировано" : "Smali"}</span>
                       </button>
                     </div>
                   </div>
@@ -1304,32 +1282,47 @@ export function DexExplorerTab({
                     {smaliLoading ? (
                       <div className="dex-state-box dex-state-box--tall">
                         <div className="dex-spinner" />
-                        <span>Дизассемблирование {selectedClass.simple_name}…</span>
+                        <span>
+                          Дизассемблирование {selectedClass.simple_name}…
+                        </span>
                       </div>
                     ) : smaliError ? (
                       <div className="dex-error-box">
-                        <strong>Ошибка дизассемблирования</strong>
+                        <strong className="dex-error-head">
+                          <AlertCircle size={15} />
+                          <span>Ошибка дизассемблирования</span>
+                        </strong>
                         <p>{smaliError}</p>
                         <button
                           type="button"
                           className="dex-tonal-btn"
                           onClick={() => void loadSmaliForClass(selectedClass)}
                         >
-                          Повторить
+                          <RefreshCw size={14} />
+                          <span>Повторить</span>
                         </button>
                       </div>
                     ) : (
-                      <div className="dex-smali-code mono" role="region" aria-label="Код Smali">
+                      <div
+                        className="dex-smali-code mono"
+                        role="region"
+                        aria-label="Код Smali"
+                      >
                         {smaliLines.map((lineObj, index) => {
                           const isMatch =
                             normalizedSmaliFilter.length > 0 &&
-                            lineObj.raw.toLowerCase().includes(normalizedSmaliFilter);
+                            lineObj.raw
+                              .toLowerCase()
+                              .includes(normalizedSmaliFilter);
                           return (
                             <div
                               key={index}
                               className={`dex-smali-line ${isMatch ? "is-highlight" : ""}`}
                             >
-                              <span className="dex-smali-ln" aria-hidden="true">
+                              <span
+                                className="dex-smali-ln"
+                                aria-hidden="true"
+                              >
                                 {index + 1}
                               </span>
                               <span className="dex-smali-content">
@@ -1367,8 +1360,8 @@ export function DexExplorerTab({
           <form className="dex-toolbar-card" onSubmit={handleStringSearchSubmit}>
             <div className="dex-search-row">
               <div className="dex-input-wrap">
-                <span className="dex-input-icon">
-                  <SearchIcon size={16} />
+                <span className="dex-input-icon" aria-hidden="true">
+                  <Search size={15} />
                 </span>
                 <input
                   type="text"
@@ -1377,8 +1370,8 @@ export function DexExplorerTab({
                   onChange={(e) => setStringQuery(e.target.value)}
                   placeholder={
                     useRegex
-                      ? "Регулярное выражение (например, https?://[^\\s]+)"
-                      : "Поиск строк в пуле DEX (URL, токены, названия)..."
+                      ? "Регулярное выражение (https?://[^\\s]+)"
+                      : "Поиск строк DEX (URL, токены, названия)..."
                   }
                   aria-label="Поиск строк DEX"
                 />
@@ -1390,41 +1383,47 @@ export function DexExplorerTab({
                     aria-label="Очистить запрос"
                     title="Очистить"
                   >
-                    ×
+                    <X size={14} />
                   </button>
                 )}
               </div>
 
-              <button
-                type="button"
-                className={`dex-chip dex-regex-chip ${useRegex ? "is-selected" : ""}`}
-                aria-pressed={useRegex}
-                onClick={() => setUseRegex((v) => !v)}
-                title="Включить или выключить регулярные выражения (Regex)"
-              >
-                {useRegex && <CheckMarkIcon size={14} />}
-                <span className="mono">.*</span>
-                <span>Regex</span>
-              </button>
+              <div className="dex-search-actions">
+                <button
+                  type="button"
+                  className={`dex-chip dex-regex-chip ${useRegex ? "is-selected" : ""}`}
+                  aria-pressed={useRegex}
+                  onClick={() => setUseRegex((v) => !v)}
+                  title="Включить или выключить регулярные выражения (Regex)"
+                >
+                  {useRegex && <Check size={13} />}
+                  <span className="mono">.*</span>
+                  <span>Regex</span>
+                </button>
 
-              <button
-                type="submit"
-                className="dex-filled-btn"
-                disabled={stringsLoading}
-              >
-                <SearchIcon size={15} />
-                <span>{stringsLoading ? "Поиск…" : "Найти"}</span>
-              </button>
+                <button
+                  type="submit"
+                  className="dex-filled-btn"
+                  disabled={stringsLoading}
+                >
+                  <Search size={14} />
+                  <span>{stringsLoading ? "Поиск…" : "Найти"}</span>
+                </button>
+              </div>
             </div>
 
             {stringHitDexList.length > 1 && (
-              <div className="dex-chips-row" role="group" aria-label="Фильтр найденных строк по DEX">
+              <div
+                className="dex-chips-row"
+                role="group"
+                aria-label="Фильтр найденных строк по DEX"
+              >
                 <button
                   type="button"
                   className={`dex-chip ${stringDexFilter === "ALL" ? "is-selected" : ""}`}
                   onClick={() => setStringDexFilter("ALL")}
                 >
-                  {stringDexFilter === "ALL" && <CheckMarkIcon size={14} />}
+                  {stringDexFilter === "ALL" && <Check size={13} />}
                   <span>Все DEX</span>
                   <span className="dex-chip__count">{stringHits.length}</span>
                 </button>
@@ -1437,7 +1436,7 @@ export function DexExplorerTab({
                       className={`dex-chip ${isSelected ? "is-selected" : ""}`}
                       onClick={() => setStringDexFilter(dexName)}
                     >
-                      {isSelected && <CheckMarkIcon size={14} />}
+                      {isSelected && <Check size={13} />}
                       <span className="mono">{dexName}</span>
                       <span className="dex-chip__count">
                         {stringHitDexCounts.get(dexName) ?? 0}
@@ -1452,15 +1451,18 @@ export function DexExplorerTab({
           {/* Split Workspace: Matching Strings + Patcher Form */}
           <div className="dex-split-strings">
             {/* Left: Search Results Table */}
-            <section className="dex-pane dex-strings-pane" aria-label="Найденные строки DEX">
+            <section
+              className="dex-pane dex-strings-pane"
+              aria-label="Найденные строки DEX"
+            >
               <div className="dex-pane__header">
                 <span className="dex-pane__title">
                   {hasSearchedStrings
                     ? `Найдено: ${pluralizeRu(filteredStringHits.length, "строка", "строки", "строк")}`
-                    : "Результаты поиска строк DEX"}
+                    : "Строки DEX"}
                 </span>
                 <span className="dex-pane__hint">
-                  Нажмите на строку для подстановки в патчер
+                  Нажмите для подстановки в патчер
                 </span>
               </div>
 
@@ -1472,22 +1474,29 @@ export function DexExplorerTab({
                   </div>
                 ) : stringsError ? (
                   <div className="dex-error-box">
-                    <strong>Ошибка поиска</strong>
+                    <strong className="dex-error-head">
+                      <AlertCircle size={15} />
+                      <span>Ошибка поиска</span>
+                    </strong>
                     <p>{stringsError}</p>
                     <button
                       type="button"
                       className="dex-tonal-btn"
-                      onClick={() => void executeStringSearch(stringQuery, useRegex)}
+                      onClick={() =>
+                        void executeStringSearch(stringQuery, useRegex)
+                      }
                     >
-                      Повторить
+                      <RefreshCw size={14} />
+                      <span>Повторить</span>
                     </button>
                   </div>
                 ) : !hasSearchedStrings ? (
                   <div className="dex-state-box dex-state-box--tall">
-                    <StringPatchIcon size={32} />
+                    <Languages size={28} />
                     <strong>Поиск по строковому пулу DEX</strong>
                     <span>
-                      Введите подстроку или регулярное выражение и нажмите «Найти»
+                      Введите подстроку или регулярное выражение и нажмите
+                      «Найти»
                     </span>
                   </div>
                 ) : filteredStringHits.length === 0 ? (
@@ -1514,8 +1523,12 @@ export function DexExplorerTab({
                           }}
                         >
                           <div className="dex-string-row__meta">
-                            <span className="dex-mini-tag mono">{hit.dex_name}</span>
-                            <span className="dex-index-tag mono">#{hit.index}</span>
+                            <span className="dex-mini-tag mono">
+                              {hit.dex_name}
+                            </span>
+                            <span className="dex-index-tag mono">
+                              #{hit.index}
+                            </span>
                             <button
                               type="button"
                               className="dex-icon-btn"
@@ -1526,12 +1539,14 @@ export function DexExplorerTab({
                                 void handleCopyStringHit(hit.value);
                               }}
                             >
-                              <CopyIcon size={13} />
+                              <Copy size={13} />
                             </button>
                           </div>
                           <div className="dex-string-row__value mono">
                             {hit.value === "" ? (
-                              <span className="dex-muted-italic">(пустая строка)</span>
+                              <span className="dex-muted-italic">
+                                (пустая строка)
+                              </span>
                             ) : (
                               hit.value
                             )}
@@ -1545,7 +1560,10 @@ export function DexExplorerTab({
             </section>
 
             {/* Right: DEX String Patcher Form */}
-            <aside className="dex-pane dex-patcher-pane" aria-label="Форма патчера строк DEX">
+            <aside
+              className="dex-pane dex-patcher-pane"
+              aria-label="Форма патчера строк DEX"
+            >
               <div className="dex-pane__header">
                 <span className="dex-pane__title">Патчер строк DEX</span>
                 {selectedStringKey && (
@@ -1555,7 +1573,8 @@ export function DexExplorerTab({
 
               <form className="dex-patcher-form" onSubmit={handleApplyPatch}>
                 <p className="dex-patcher-desc">
-                  Заменяет вхождения строки в пуле DEX с пересчётом контрольных сумм.
+                  Заменяет вхождения строки в пуле DEX с пересчётом контрольных
+                  сумм.
                 </p>
 
                 <label className="dex-field">
@@ -1607,7 +1626,9 @@ export function DexExplorerTab({
                 {/* MD3 Switch: Автоподпись APK */}
                 <div className="dex-switch-row">
                   <div className="dex-switch-row__text">
-                    <span className="dex-switch-row__title">Автоподпись APK</span>
+                    <span className="dex-switch-row__title">
+                      Автоподпись APK
+                    </span>
                     <span className="dex-switch-row__sub">
                       Переподписать и выровнять APK после патча
                     </span>
@@ -1636,7 +1657,10 @@ export function DexExplorerTab({
                     className="dex-filled-btn dex-filled-btn--grow"
                     disabled={patching || !findText}
                   >
-                    <span>{patching ? "Применение патча…" : "Применить патч"}</span>
+                    <Save size={14} />
+                    <span>
+                      {patching ? "Применение…" : "Применить патч"}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1650,32 +1674,37 @@ export function DexExplorerTab({
                       setPatchError(null);
                     }}
                   >
-                    Сбросить
+                    <RotateCcw size={14} />
+                    <span>Сброс</span>
                   </button>
                 </div>
 
                 {lastPatchResult && (
                   <div className="dex-patch-result" role="status">
                     <div className="dex-patch-result__title">
-                      <CheckMarkIcon size={15} />
+                      <Check size={15} />
                       <span>Последний патч выполнен</span>
                     </div>
                     <div className="dex-patch-result__grid">
                       <span>Цель:</span>
                       <span className="mono">{lastPatchResult.dexTarget}</span>
-                      <span>Обработано файлов:</span>
-                      <span className="mono">{lastPatchResult.stats.processed_files}</span>
+                      <span>Файлов:</span>
+                      <span className="mono">
+                        {lastPatchResult.stats.processed_files}
+                      </span>
                       {lastPatchResult.stats.processed_dirs > 0 && (
                         <>
-                          <span>Обработано папок:</span>
-                          <span className="mono">{lastPatchResult.stats.processed_dirs}</span>
+                          <span>Папок:</span>
+                          <span className="mono">
+                            {lastPatchResult.stats.processed_dirs}
+                          </span>
                         </>
                       )}
-                      <span>Объём данных:</span>
+                      <span>Объём:</span>
                       <span className="mono">
                         {formatBytes(lastPatchResult.stats.total_bytes)}
                       </span>
-                      <span>Автоподпись APK:</span>
+                      <span>Автоподпись:</span>
                       <span>{lastPatchResult.autoSigned ? "Да" : "Нет"}</span>
                     </div>
                   </div>
@@ -1691,22 +1720,24 @@ export function DexExplorerTab({
 
 const DEX_EXPLORER_STYLES = `
 .dex-tab {
-  --dex-syn-string: #7ee787;
-  --dex-syn-number: #f2cc60;
-  --dex-syn-label: #ffa657;
+  --dex-syn-string: var(--md-ext-color-success, #7fdaa3);
+  --dex-syn-number: var(--md-ext-color-warning, #f7bc48);
+  --dex-syn-label: var(--md-ext-color-info, #84d2f6);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 480px;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
   color: var(--md-sys-color-on-surface);
   font-size: 13px;
 }
 
 [data-theme="light"] .dex-tab {
-  --dex-syn-string: #1a7f37;
-  --dex-syn-number: #9a6700;
-  --dex-syn-label: #bc4c00;
+  --dex-syn-string: var(--md-ext-color-success, #0a6c43);
+  --dex-syn-number: var(--md-ext-color-warning, #7c5800);
+  --dex-syn-label: var(--md-ext-color-info, #006688);
 }
 
 .dex-tab__topbar {
@@ -1714,33 +1745,41 @@ const DEX_EXPLORER_STYLES = `
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 /* MD3 Segmented Button */
 .dex-segmented {
-  display: inline-flex;
-  align-items: stretch;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline);
   overflow: hidden;
   background: var(--md-sys-color-surface-container-low);
+  min-width: 0;
 }
 
 .dex-segmented__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   min-height: 36px;
-  padding: 6px 16px;
+  padding: 6px 14px;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+  min-width: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.dex-segmented__btn svg {
+  flex-shrink: 0;
 }
 
 .dex-segmented__btn + .dex-segmented__btn {
@@ -1761,14 +1800,15 @@ const DEX_EXPLORER_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
+  min-width: 18px;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-highest);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .dex-segmented__btn.is-selected .dex-segmented__badge {
@@ -1779,24 +1819,28 @@ const DEX_EXPLORER_STYLES = `
 .dex-tab__meta {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+  max-width: 100%;
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .dex-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-tertiary-container);
   color: var(--md-sys-color-on-tertiary-container);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  flex-shrink: 0;
 }
 
 .dex-meta-filename {
-  max-width: 220px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1805,11 +1849,12 @@ const DEX_EXPLORER_STYLES = `
 }
 
 .dex-meta-count {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 11.5px;
+  font-size: 11px;
+  flex-shrink: 0;
 }
 
 /* View Container */
@@ -1819,9 +1864,10 @@ const DEX_EXPLORER_STYLES = `
   gap: 10px;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
 }
 
-/* Toolbar Card */
+/* Toolbar Tonal Card */
 .dex-toolbar-card {
   display: flex;
   flex-direction: column;
@@ -1829,7 +1875,8 @@ const DEX_EXPLORER_STYLES = `
   padding: 10px 12px;
   border-radius: var(--md-sys-shape-corner-lg);
   background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
+  min-width: 0;
 }
 
 .dex-search-row {
@@ -1837,13 +1884,21 @@ const DEX_EXPLORER_STYLES = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dex-search-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .dex-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 240px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -1857,34 +1912,33 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-input {
   width: 100%;
+  min-width: 0;
   height: 36px;
-  padding: 0 32px 0 36px;
+  padding: 0 32px 0 34px;
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
-  font-size: 13px;
+  font-size: 12.5px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.14s ease;
 }
 
 .dex-input:focus {
   border-color: var(--md-sys-color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+  outline: none;
 }
 
 .dex-input-clear {
   position: absolute;
-  right: 8px;
-  width: 22px;
-  height: 22px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: var(--md-sys-shape-corner-full);
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
-  font-size: 16px;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1899,23 +1953,32 @@ const DEX_EXPLORER_STYLES = `
 .dex-chips-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.dex-chips-row::-webkit-scrollbar {
+  display: none;
 }
 
 .dex-chip {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: var(--md-sys-shape-corner-sm);
   border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container);
+  background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
@@ -1933,7 +1996,7 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-regex-chip {
   height: 36px;
-  padding: 0 12px;
+  padding: 0 11px;
   border-radius: var(--md-sys-shape-corner-md);
 }
 
@@ -1945,6 +2008,7 @@ const DEX_EXPLORER_STYLES = `
 .dex-chip__count {
   font-size: 11px;
   opacity: 0.78;
+  font-variant-numeric: tabular-nums;
 }
 
 /* MD3 Buttons */
@@ -1966,7 +2030,7 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-filled-btn {
   height: 36px;
-  padding: 0 16px;
+  padding: 0 14px;
   border: none;
   background: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
@@ -1982,7 +2046,7 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-tonal-btn {
   height: 36px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: none;
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
@@ -1994,7 +2058,7 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-outlined-btn {
   height: 36px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid var(--md-sys-color-outline);
   background: transparent;
   color: var(--md-sys-color-primary);
@@ -2020,7 +2084,7 @@ const DEX_EXPLORER_STYLES = `
 .dex-filled-btn:disabled,
 .dex-tonal-btn:disabled,
 .dex-outlined-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -2028,8 +2092,8 @@ const DEX_EXPLORER_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   margin-left: auto;
   border: none;
   border-radius: var(--md-sys-shape-corner-full);
@@ -2046,44 +2110,41 @@ const DEX_EXPLORER_STYLES = `
 /* Split Layouts */
 .dex-split-classes {
   display: grid;
-  grid-template-columns: minmax(270px, 350px) minmax(0, 1fr);
+  grid-template-columns: minmax(250px, 330px) minmax(0, 1fr);
   gap: 10px;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
 }
 
 .dex-split-strings {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 370px);
+  grid-template-columns: minmax(0, 1fr) minmax(290px, 360px);
   gap: 10px;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
 }
 
-@media (max-width: 860px) {
-  .dex-split-classes,
-  .dex-split-strings {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* Panes */
+/* Tonal Panes (zero glowing borders) */
 .dex-pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   border-radius: var(--md-sys-shape-corner-lg);
   background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   overflow: hidden;
 }
 
 .dex-smali-pane {
   background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .dex-patcher-pane {
-  background: var(--md-sys-color-surface-container);
+  background: var(--md-sys-color-surface-container-low);
 }
 
 .dex-pane__header {
@@ -2091,10 +2152,11 @@ const DEX_EXPLORER_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
   padding: 9px 12px;
-  background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .dex-pane__title {
@@ -2104,7 +2166,7 @@ const DEX_EXPLORER_STYLES = `
 }
 
 .dex-pane__hint {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
@@ -2131,7 +2193,6 @@ const DEX_EXPLORER_STYLES = `
 .dex-pkg-group {
   border-radius: var(--md-sys-shape-corner-md);
   background: var(--md-sys-color-surface-container);
-  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 60%, transparent);
   overflow: hidden;
 }
 
@@ -2140,7 +2201,7 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 9px;
+  padding: 8px 9px;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface);
@@ -2151,6 +2212,16 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-pkg-header:hover {
   background: var(--md-sys-color-surface-container-high);
+}
+
+.dex-chevron {
+  flex-shrink: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  transition: transform 0.14s ease;
+}
+
+.dex-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .dex-pkg-name {
@@ -2172,6 +2243,7 @@ const DEX_EXPLORER_STYLES = `
   color: var(--md-sys-color-on-surface-variant);
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .dex-class-list {
@@ -2179,7 +2251,6 @@ const DEX_EXPLORER_STYLES = `
   flex-direction: column;
   gap: 2px;
   padding: 4px 6px 6px;
-  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
   background: var(--md-sys-color-surface-container-low);
 }
 
@@ -2188,14 +2259,14 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid transparent;
+  padding: 7px 8px;
+  border: none;
   border-radius: var(--md-sys-shape-corner-sm);
   background: transparent;
   color: var(--md-sys-color-on-surface);
   cursor: pointer;
   text-align: left;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease;
 }
 
 .dex-class-row:hover {
@@ -2205,7 +2276,6 @@ const DEX_EXPLORER_STYLES = `
 .dex-class-row.is-selected {
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
-  border-color: var(--md-sys-color-primary);
 }
 
 .dex-class-row__top {
@@ -2217,7 +2287,7 @@ const DEX_EXPLORER_STYLES = `
 }
 
 .dex-class-name {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2228,7 +2298,7 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .dex-flag-pill {
@@ -2279,11 +2349,11 @@ const DEX_EXPLORER_STYLES = `
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 12px;
-  background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .dex-smali-title-group {
@@ -2291,7 +2361,7 @@ const DEX_EXPLORER_STYLES = `
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  flex: 1 1 220px;
+  flex: 1 1 180px;
 }
 
 .dex-smali-title-row {
@@ -2299,15 +2369,17 @@ const DEX_EXPLORER_STYLES = `
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .dex-smali-classname {
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
 }
 
 .dex-smali-descriptor {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2318,7 +2390,7 @@ const DEX_EXPLORER_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
@@ -2326,19 +2398,28 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .dex-smali-search {
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+}
+
+.dex-smali-search__icon {
+  position: absolute;
+  left: 10px;
+  color: var(--md-sys-color-on-surface-variant);
+  pointer-events: none;
 }
 
 .dex-smali-search__input {
-  width: 175px;
+  width: 170px;
   height: 34px;
-  padding: 0 36px 0 11px;
+  padding: 0 34px 0 30px;
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
@@ -2349,11 +2430,12 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-smali-search__input:focus {
   border-color: var(--md-sys-color-primary);
+  outline: none;
 }
 
 .dex-smali-search__count {
   position: absolute;
-  right: 8px;
+  right: 7px;
   padding: 1px 6px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-primary-container);
@@ -2365,6 +2447,7 @@ const DEX_EXPLORER_STYLES = `
 .dex-smali-viewport {
   flex: 1 1 auto;
   min-height: 0;
+  max-width: 100%;
   overflow: auto;
   background: var(--md-sys-color-surface-container-lowest);
 }
@@ -2373,7 +2456,8 @@ const DEX_EXPLORER_STYLES = `
   display: table;
   width: 100%;
   padding: 8px 0;
-  font-size: 12.5px;
+  font-family: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -2386,14 +2470,14 @@ const DEX_EXPLORER_STYLES = `
 }
 
 .dex-smali-line.is-highlight {
-  background: color-mix(in srgb, var(--md-sys-color-primary-container) 55%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 50%, transparent);
 }
 
 .dex-smali-ln {
   display: table-cell;
   width: 1%;
-  min-width: 44px;
-  padding: 0 12px 0 10px;
+  min-width: 40px;
+  padding: 0 10px 0 8px;
   text-align: right;
   color: var(--md-sys-color-outline);
   border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
@@ -2403,12 +2487,12 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-smali-content {
   display: table-cell;
-  padding: 0 14px;
+  padding: 0 12px;
   white-space: pre;
   color: var(--md-sys-color-on-surface);
 }
 
-/* Smali Syntax Coloring */
+/* Smali Syntax Coloring (Light & Dark Material You) */
 .dex-syn-directive {
   color: var(--md-sys-color-primary);
   font-weight: 700;
@@ -2465,20 +2549,19 @@ const DEX_EXPLORER_STYLES = `
   gap: 5px;
   padding: 8px 10px;
   border-radius: var(--md-sys-shape-corner-md);
-  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 65%, transparent);
+  border: none;
   background: var(--md-sys-color-surface-container);
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease;
+  min-width: 0;
 }
 
 .dex-string-row:hover {
   background: var(--md-sys-color-surface-container-high);
-  border-color: var(--md-sys-color-outline);
 }
 
 .dex-string-row.is-selected {
   background: var(--md-sys-color-primary-container);
-  border-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary-container);
 }
 
@@ -2489,8 +2572,9 @@ const DEX_EXPLORER_STYLES = `
 }
 
 .dex-string-row__value {
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
   word-break: break-word;
   white-space: pre-wrap;
   color: var(--md-sys-color-on-surface);
@@ -2509,10 +2593,11 @@ const DEX_EXPLORER_STYLES = `
 .dex-patcher-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   padding: 12px;
   overflow: auto;
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .dex-patcher-desc {
@@ -2526,6 +2611,7 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .dex-field__label {
@@ -2537,6 +2623,8 @@ const DEX_EXPLORER_STYLES = `
 .dex-textarea,
 .dex-select {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 8px 10px;
   border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -2545,13 +2633,13 @@ const DEX_EXPLORER_STYLES = `
   font-size: 12.5px;
   outline: none;
   resize: vertical;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.14s ease;
 }
 
 .dex-textarea:focus,
 .dex-select:focus {
   border-color: var(--md-sys-color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+  outline: none;
 }
 
 .dex-select {
@@ -2565,11 +2653,10 @@ const DEX_EXPLORER_STYLES = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 9px 11px;
   border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
 }
 
 .dex-switch-row__text {
@@ -2593,14 +2680,14 @@ const DEX_EXPLORER_STYLES = `
 .dex-md3-switch {
   position: relative;
   flex-shrink: 0;
-  width: 48px;
-  height: 28px;
+  width: 46px;
+  height: 26px;
   padding: 0;
   border-radius: var(--md-sys-shape-corner-full);
   border: 2px solid var(--md-sys-color-outline);
   background: var(--md-sys-color-surface-container-highest);
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .dex-md3-switch.is-checked {
@@ -2611,26 +2698,27 @@ const DEX_EXPLORER_STYLES = `
 .dex-md3-switch__thumb {
   position: absolute;
   top: 50%;
-  left: 4px;
+  left: 3px;
   width: 16px;
   height: 16px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-outline);
   transform: translateY(-50%);
-  transition: transform 0.16s ease, width 0.16s ease, height 0.16s ease, background-color 0.16s ease;
+  transition: transform 0.15s ease, width 0.15s ease, height 0.15s ease, background-color 0.15s ease;
 }
 
 .dex-md3-switch.is-checked .dex-md3-switch__thumb {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   background: var(--md-sys-color-on-primary);
-  transform: translate(18px, -50%);
+  transform: translate(19px, -50%);
 }
 
 .dex-patcher-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .dex-inline-error {
@@ -2662,7 +2750,7 @@ const DEX_EXPLORER_STYLES = `
 
 .dex-patch-result__grid {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 10px;
   font-size: 11.5px;
 }
@@ -2675,13 +2763,13 @@ const DEX_EXPLORER_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 28px 16px;
+  padding: 24px 16px;
   text-align: center;
   color: var(--md-sys-color-on-surface-variant);
 }
 
 .dex-state-box--tall {
-  min-height: 280px;
+  min-height: 240px;
   height: 100%;
 }
 
@@ -2692,10 +2780,17 @@ const DEX_EXPLORER_STYLES = `
   color: var(--md-sys-color-on-error-container);
 }
 
+.dex-error-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .dex-error-box p {
   margin: 0;
   font-size: 12px;
   max-width: 420px;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -2703,7 +2798,7 @@ const DEX_EXPLORER_STYLES = `
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  border: 2.5px solid var(--md-sys-color-outline-variant);
+  border: 2.5px solid var(--md-sys-color-surface-container-highest);
   border-top-color: var(--md-sys-color-primary);
   animation: dex-spin 0.75s linear infinite;
 }
@@ -2711,6 +2806,73 @@ const DEX_EXPLORER_STYLES = `
 @keyframes dex-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* Responsive Mobile Layout (<= 860px & 390px) */
+@media (max-width: 860px) {
+  .dex-split-classes,
+  .dex-split-strings {
+    grid-template-columns: minmax(0, 1fr);
+    flex: 0 0 auto;
+  }
+
+  .dex-tree-pane {
+    max-height: 280px;
+  }
+
+  .dex-smali-pane {
+    min-height: 320px;
+    max-height: 520px;
+  }
+
+  .dex-strings-pane {
+    max-height: 300px;
+  }
+}
+
+@media (max-width: 680px) {
+  .dex-segmented {
+    width: 100%;
+  }
+
+  .dex-segmented__btn {
+    padding: 6px 8px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .dex-tab__meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dex-meta-filename {
+    flex: 1;
+    max-width: none;
+  }
+
+  .dex-search-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .dex-smali-controls {
+    width: 100%;
+  }
+
+  .dex-smali-search {
+    flex: 1 1 auto;
+  }
+
+  .dex-smali-search__input {
+    width: 100%;
+  }
+
+  .dex-smali-ln {
+    min-width: 34px;
+    padding: 0 6px;
   }
 }
 `;

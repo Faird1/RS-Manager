@@ -1,4 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Copy,
+  Cpu,
+  FileCode2,
+  FolderArchive,
+  KeyRound,
+  Languages,
+  Layers,
+  Package,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { inspect_apk } from "../api";
 import type { ApkInfo, ApkStudioTab } from "../types";
 import { formatApiError, formatBytes, getPathBasename } from "../utils/format";
@@ -52,7 +69,7 @@ function CollapsibleComponentList({
           className={`apks-chevron ${expanded ? "is-open" : ""}`}
           aria-hidden="true"
         >
-          ▾
+          <ChevronDown size={18} strokeWidth={2} />
         </span>
       </button>
 
@@ -63,13 +80,28 @@ function CollapsibleComponentList({
           ) : (
             <>
               {items.length > 8 && (
-                <input
-                  type="text"
-                  className="apks-input apks-input--compact"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  placeholder={`Фильтр по «${title}»...`}
-                />
+                <div className="apks-search-wrap">
+                  <span className="apks-search-icon" aria-hidden="true">
+                    <Search size={15} />
+                  </span>
+                  <input
+                    type="text"
+                    className="apks-input apks-input--compact"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder={`Фильтр по «${title}»...`}
+                  />
+                  {filter && (
+                    <button
+                      type="button"
+                      className="apks-search-clear"
+                      onClick={() => setFilter("")}
+                      aria-label="Очистить фильтр"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
               )}
               <div className="apks-list-scroll">
                 {filtered.length === 0 ? (
@@ -84,7 +116,7 @@ function CollapsibleComponentList({
                       title="Нажмите, чтобы скопировать"
                     >
                       <span className="apks-list-row-text">{item}</span>
-                      <span className="apks-copy-hint">Копировать</span>
+                      <Copy size={14} className="apks-copy-icon" aria-hidden="true" />
                     </button>
                   ))
                 )}
@@ -108,6 +140,7 @@ export function ApkOverviewTab({
   const [info, setInfo] = useState<ApkInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
@@ -128,11 +161,19 @@ export function ApkOverviewTab({
   }, [loadInfo, reloadToken]);
 
   const handleCopy = useCallback(
-    (value: string, label = "Скопировано в буфер обмена") => {
+    (value: string, label = "Скопировано в буфер обмена", feedbackKey?: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard) {
         void navigator.clipboard
           .writeText(value)
-          .then(() => onNotify("info", label))
+          .then(() => {
+            onNotify("info", label);
+            if (feedbackKey) {
+              setCopiedKey(feedbackKey);
+              window.setTimeout(() => {
+                setCopiedKey((prev) => (prev === feedbackKey ? null : prev));
+              }, 1600);
+            }
+          })
           .catch(() => onNotify("error", "Не удалось скопировать"));
       } else {
         onNotify("info", value);
@@ -155,7 +196,10 @@ export function ApkOverviewTab({
     return (
       <div className="apks-state-box">
         <div className="apks-error-banner">
-          <strong>Не удалось прочитать APK</strong>
+          <div className="apks-error-title">
+            <AlertCircle size={16} />
+            <span>Не удалось прочитать APK</span>
+          </div>
           <div>{error ?? "Нет данных"}</div>
         </div>
         <div className="apks-row-gap">
@@ -164,14 +208,16 @@ export function ApkOverviewTab({
             className="apks-btn-filled"
             onClick={() => void loadInfo()}
           >
-            Повторить анализ
+            <RefreshCw size={15} />
+            <span>Повторить анализ</span>
           </button>
           <button
             type="button"
             className="apks-btn-tonal"
             onClick={() => onNavigatePane(`${apkPath}!/`)}
           >
-            Открыть как архив
+            <FolderArchive size={15} />
+            <span>Открыть архив</span>
           </button>
         </div>
       </div>
@@ -187,25 +233,11 @@ export function ApkOverviewTab({
 
   return (
     <div className="apks-tab-stack">
-      {/* MD3 Hero Card */}
+      {/* MD3 Tonal Hero Card */}
       <section className="apks-hero-card">
         <div className="apks-hero-main">
           <div className="apks-hero-avatar" aria-hidden="true">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M7.5 8.5h9a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2Z"
-                fill="currentColor"
-                fillOpacity="0.2"
-                stroke="currentColor"
-                strokeWidth="1.7"
-              />
-              <path
-                d="M8.5 8.5a3.5 3.5 0 0 1 7 0M9.5 4.2 8.2 2.8M14.5 4.2l1.3-1.4M9.5 13h5M9.5 16h3.2"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-              />
-            </svg>
+            <Package size={26} strokeWidth={1.9} />
           </div>
           <div className="apks-hero-meta">
             <div className="apks-hero-title-row">
@@ -218,18 +250,20 @@ export function ApkOverviewTab({
                 onClick={() => void loadInfo()}
                 title="Обновить метаданные APK"
               >
-                Обновить
+                <RefreshCw size={14} />
+                <span>Обновить</span>
               </button>
             </div>
             <button
               type="button"
               className="apks-pkg-copy mono"
               onClick={() =>
-                handleCopy(info.package_name, "Имя пакета скопировано")
+                handleCopy(info.package_name, "Имя пакета скопировано", "pkg")
               }
               title="Нажмите, чтобы скопировать имя пакета"
             >
-              {info.package_name || "Неизвестный пакет"}
+              <span>{info.package_name || "Неизвестный пакет"}</span>
+              {copiedKey === "pkg" ? <Check size={13} /> : <Copy size={13} />}
             </button>
             <div className="apks-hero-path mono" title={info.path}>
               {info.path}
@@ -258,7 +292,7 @@ export function ApkOverviewTab({
           <div className="apks-stat-tile">
             <span className="apks-stat-label">Ресурсы</span>
             <span className="apks-stat-value">
-              {info.has_resources_arsc ? "resources.arsc найден" : "Без ARSC"}
+              {info.has_resources_arsc ? "ARSC найден" : "Без ARSC"}
             </span>
           </div>
         </div>
@@ -270,14 +304,16 @@ export function ApkOverviewTab({
             className="apks-btn-filled"
             onClick={() => onNavigatePane(`${apkPath}!/`)}
           >
-            Открыть как архив
+            <FolderArchive size={16} />
+            <span>Открыть архив</span>
           </button>
           <button
             type="button"
             className="apks-btn-tonal"
             onClick={() => onSwitchTab("axml")}
           >
-            Править Manifest
+            <FileCode2 size={16} />
+            <span>Manifest</span>
           </button>
           <button
             type="button"
@@ -285,21 +321,24 @@ export function ApkOverviewTab({
             onClick={() => onSwitchTab("arsc")}
             disabled={!info.has_resources_arsc}
           >
-            Переводчик ARSC
+            <Languages size={16} />
+            <span>ARSC</span>
           </button>
           <button
             type="button"
             className="apks-btn-tonal"
             onClick={() => onSwitchTab("dex")}
           >
-            DEX / Smali
+            <Cpu size={16} />
+            <span>DEX / Smali</span>
           </button>
           <button
             type="button"
             className="apks-btn-outlined"
             onClick={() => onSwitchTab("sign")}
           >
-            Подписать APK
+            <KeyRound size={16} />
+            <span>Подписать</span>
           </button>
         </div>
       </section>
@@ -308,7 +347,10 @@ export function ApkOverviewTab({
       <div className="apks-two-col">
         <section className="apks-card">
           <div className="apks-card-header">
-            <h4 className="apks-card-title">Нативные архитектуры (ABI)</h4>
+            <div className="apks-card-title-row">
+              <Cpu size={16} className="apks-card-title-icon" />
+              <h4 className="apks-card-title">Нативные архитектуры (ABI)</h4>
+            </div>
             <span className="apks-count-pill">{info.native_abis.length}</span>
           </div>
           {info.native_abis.length === 0 ? (
@@ -328,7 +370,10 @@ export function ApkOverviewTab({
 
         <section className="apks-card">
           <div className="apks-card-header">
-            <h4 className="apks-card-title">DEX-файлы</h4>
+            <div className="apks-card-title-row">
+              <Layers size={16} className="apks-card-title-icon" />
+              <h4 className="apks-card-title">DEX-файлы</h4>
+            </div>
             <span className="apks-count-pill">{info.dex_files.length}</span>
           </div>
           {info.dex_files.length === 0 ? (
@@ -343,7 +388,8 @@ export function ApkOverviewTab({
                   onClick={() => onSwitchTab("dex")}
                   title="Открыть в обозревателе DEX / Smali"
                 >
-                  {dex}
+                  <FileCode2 size={13} />
+                  <span>{dex}</span>
                 </button>
               ))}
             </div>
@@ -354,7 +400,10 @@ export function ApkOverviewTab({
       {/* Signature Certificate Card */}
       <section className="apks-card">
         <div className="apks-card-header">
-          <h4 className="apks-card-title">Сертификат подписи APK</h4>
+          <div className="apks-card-title-row">
+            <ShieldCheck size={17} className="apks-card-title-icon" />
+            <h4 className="apks-card-title">Сертификат подписи APK</h4>
+          </div>
           <div className="apks-row-gap">
             {info.signature ? (
               <>
@@ -363,14 +412,16 @@ export function ApkOverviewTab({
                     hasV1 ? "apks-badge--primary" : "apks-badge--muted"
                   }`}
                 >
-                  v1 {hasV1 ? "✓" : "—"}
+                  {hasV1 && <Check size={12} strokeWidth={2.5} />}
+                  <span>v1</span>
                 </span>
                 <span
                   className={`apks-badge ${
                     hasV2 ? "apks-badge--primary" : "apks-badge--muted"
                   }`}
                 >
-                  v2 {hasV2 ? "✓" : "—"}
+                  {hasV2 && <Check size={12} strokeWidth={2.5} />}
+                  <span>v2</span>
                 </span>
                 {extraSchemes.map((scheme) => (
                   <span key={scheme} className="apks-badge apks-badge--tertiary">
@@ -413,11 +464,13 @@ export function ApkOverviewTab({
                   handleCopy(
                     info.signature?.sha256_fingerprint ?? "",
                     "SHA-256 скопирован",
+                    "sha256",
                   )
                 }
                 title="Скопировать SHA-256"
               >
-                {info.signature.sha256_fingerprint || "—"}
+                <span>{info.signature.sha256_fingerprint || "—"}</span>
+                {copiedKey === "sha256" ? <Check size={14} /> : <Copy size={14} />}
               </button>
             </div>
             <div className="apks-cert-row">
@@ -429,26 +482,32 @@ export function ApkOverviewTab({
                   handleCopy(
                     info.signature?.sha1_fingerprint ?? "",
                     "SHA-1 скопирован",
+                    "sha1",
                   )
                 }
                 title="Скопировать SHA-1"
               >
-                {info.signature.sha1_fingerprint || "—"}
+                <span>{info.signature.sha1_fingerprint || "—"}</span>
+                {copiedKey === "sha1" ? <Check size={14} /> : <Copy size={14} />}
               </button>
             </div>
           </div>
         ) : (
           <div className="apks-unsigned-box">
-            <span>
-              Подпись не найдена. Вы можете быстро выполнить Zipalign и подписать
-              пакет встроенным или собственным ключом.
-            </span>
+            <div className="apks-unsigned-text">
+              <AlertCircle size={17} />
+              <span>
+                Подпись не найдена. Вы можете быстро выполнить Zipalign и
+                подписать пакет встроенным или собственным ключом.
+              </span>
+            </div>
             <button
               type="button"
               className="apks-btn-tonal"
               onClick={() => onSwitchTab("sign")}
             >
-              Перейти к подписи
+              <KeyRound size={15} />
+              <span>Перейти к подписи</span>
             </button>
           </div>
         )}

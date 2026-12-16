@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  Cpu,
+  FileCode2,
+  FolderArchive,
+  KeyRound,
+  Languages,
+  Package,
+  Smartphone,
+  X,
+} from "lucide-react";
 import type { ApkInfo, ApkStudioModalProps, ApkStudioTab } from "../types";
 import { getPathBasename } from "../utils/format";
 import { ApkOverviewTab } from "./ApkOverviewTab";
@@ -8,15 +18,27 @@ import { AxmlEditorTab } from "./AxmlEditorTab";
 import { DexExplorerTab } from "./DexExplorerTab";
 import { InstalledAppsTab } from "./InstalledAppsTab";
 
-type ModalTabId = "overview" | "axml" | "arsc" | "dex" | "sign_clone" | "installed";
+type ModalTabId =
+  | "overview"
+  | "axml"
+  | "arsc"
+  | "dex"
+  | "sign_clone"
+  | "installed";
 
-const TABS: { id: ModalTabId; label: string }[] = [
-  { id: "overview", label: "Обзор" },
-  { id: "axml", label: "Manifest / AXML" },
-  { id: "arsc", label: "Ресурсы ARSC" },
-  { id: "dex", label: "DEX / Smali" },
-  { id: "sign_clone", label: "Клон и Подпись" },
-  { id: "installed", label: "Приложения" },
+interface TabDef {
+  id: ModalTabId;
+  label: string;
+  Icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
+}
+
+const TABS: TabDef[] = [
+  { id: "overview", label: "Обзор", Icon: Package },
+  { id: "axml", label: "Manifest/AXML", Icon: FileCode2 },
+  { id: "arsc", label: "ARSC", Icon: Languages },
+  { id: "dex", label: "DEX/Smali", Icon: Cpu },
+  { id: "sign_clone", label: "Клон/Подпись", Icon: KeyRound },
+  { id: "installed", label: "Приложения", Icon: Smartphone },
 ];
 
 function isSplitBundle(path: string | null): boolean {
@@ -81,6 +103,8 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
   const [cachedInfo, setCachedInfo] = useState<ApkInfo | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
+  const tabButtonRefs = useRef<Partial<Record<ModalTabId, HTMLButtonElement | null>>>({});
+
   // Sync state whenever modal opens or target apkPath/initialTab changes
   useEffect(() => {
     if (!open) return;
@@ -91,6 +115,17 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
     setActiveTab(resolved.tab);
     setSignSection(resolved.signSection);
   }, [open, apkPath, initialTab]);
+
+  // Keep active secondary tab visible on horizontal scrollable tab strip
+  useEffect(() => {
+    if (!open) return;
+    const btn = tabButtonRefs.current[activeTab];
+    btn?.scrollIntoView({
+      behavior: "smooth",
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [open, activeTab]);
 
   // Close on Escape
   useEffect(() => {
@@ -172,33 +207,14 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
         <header className="apks-topbar">
           <div className="apks-brand">
             <div className="apks-brand-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M6.5 9.5h11a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2Z"
-                  fill="currentColor"
-                  fillOpacity="0.18"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                />
-                <path
-                  d="M8.5 9.5a3.5 3.5 0 0 1 7 0M9.3 4.8 8 3.3M14.7 4.8 16 3.3"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                />
-                <circle cx="9.8" cy="14.5" r="1.1" fill="currentColor" />
-                <circle cx="14.2" cy="14.5" r="1.1" fill="currentColor" />
-              </svg>
+              <Package size={20} strokeWidth={2} />
             </div>
             <div className="apks-brand-text">
-              <div className="apks-title-row">
-                <h2 className="apks-title">APK Студия</h2>
-                <span className="apks-free-pill">100% Бесплатно</span>
-              </div>
+              <h2 className="apks-title">APK Студия</h2>
               <div className="apks-subtitle mono" title={currentApkPath ?? ""}>
                 {currentApkPath
-                  ? `${getPathBasename(currentApkPath)} • ${currentApkPath}`
-                  : "Выберите APK-файл или установленное приложение"}
+                  ? getPathBasename(currentApkPath)
+                  : "Выберите APK или приложение"}
               </div>
             </div>
           </div>
@@ -207,40 +223,46 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
             {currentApkPath && (
               <button
                 type="button"
-                className="apks-btn-tonal apks-btn-xs"
+                className="apks-btn-tonal apks-topbar-archive"
                 onClick={() => handleNavigateArchive(`${currentApkPath}!/`)}
                 title="Открыть содержимое APK как архив в файловой панели"
+                aria-label="Открыть содержимое APK как архив"
               >
-                Открыть архив
+                <FolderArchive size={16} strokeWidth={2} />
+                <span className="apks-topbar-archive-label">Архив</span>
               </button>
             )}
             <button
               type="button"
-              className="apks-close-btn"
+              className="apks-icon-action"
               onClick={onClose}
               aria-label="Закрыть APK Студию"
               title="Закрыть (Esc)"
             >
-              ✕
+              <X size={20} strokeWidth={2} />
             </button>
           </div>
         </header>
 
-        {/* Scrollable MD3 Primary Tabs */}
+        {/* Scrollable MD3 Secondary Tabs */}
         <nav className="apks-tabs" role="tablist" aria-label="Разделы APK Студии">
-          {TABS.map((tab) => {
-            const isSelected = activeTab === tab.id;
+          {TABS.map(({ id, label, Icon }) => {
+            const isSelected = activeTab === id;
             return (
               <button
-                key={tab.id}
+                key={id}
+                ref={(el) => {
+                  tabButtonRefs.current[id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
                 className={`apks-tab-btn ${isSelected ? "is-active" : ""}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => setActiveTab(id)}
               >
-                <span>{tab.label}</span>
-                {isSelected && <span className="apks-tab-indicator" />}
+                <Icon size={16} strokeWidth={isSelected ? 2.2 : 1.9} />
+                <span>{label}</span>
+                {isSelected && <span className="apks-tab-indicator" aria-hidden="true" />}
               </button>
             );
           })}
@@ -251,12 +273,17 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
           {requiresApk && !currentApkPath ? (
             <div className="apks-state-box">
               <div className="apks-empty-card">
+                <div className="apks-empty-icon" aria-hidden="true">
+                  <Package size={28} strokeWidth={1.8} />
+                </div>
                 <h3 className="apks-card-title">APK-файл не выбран</h3>
                 <p className="apks-card-desc">
-                  Укажите путь к файлу <code>.apk</code>, <code>.xapk</code> или{" "}
-                  <code>.apks</code>, либо выберите установленное приложение.
+                  Укажите путь к файлу <code className="mono">.apk</code>,{" "}
+                  <code className="mono">.xapk</code> или{" "}
+                  <code className="mono">.apks</code>, либо выберите установленное
+                  приложение.
                 </p>
-                <div className="apks-row-gap" style={{ width: "100%" }}>
+                <div className="apks-empty-input-row">
                   <input
                     type="text"
                     className="apks-input mono"
@@ -275,16 +302,18 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
                     disabled={!manualPathInput.trim()}
                     onClick={() => handleSelectApk(manualPathInput)}
                   >
-                    Открыть
+                    <Package size={16} />
+                    <span>Открыть</span>
                   </button>
                 </div>
-                <div className="apks-row-gap" style={{ marginTop: "12px" }}>
+                <div className="apks-empty-actions">
                   <button
                     type="button"
                     className="apks-btn-tonal"
                     onClick={() => setActiveTab("installed")}
                   >
-                    Выбрать из установленных приложений
+                    <Smartphone size={16} />
+                    <span>Установленные приложения</span>
                   </button>
                   <button
                     type="button"
@@ -294,7 +323,8 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
                       setSignSection("merge");
                     }}
                   >
-                    Объединить .xapk / .apks
+                    <FolderArchive size={16} />
+                    <span>Объединить .xapk / .apks</span>
                   </button>
                 </div>
               </div>
@@ -359,6 +389,10 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
 export default ApkStudioModal;
 
 const APK_STUDIO_CSS = `
+/* ==========================================================================
+   MT Manager APK Studio — Native Android Material Design 3
+   Supports Light & Dark Material You, 390px+ mobile with zero overflow
+   ========================================================================== */
 .apks-backdrop {
   position: fixed;
   inset: 0;
@@ -366,33 +400,40 @@ const APK_STUDIO_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-  background: color-mix(in srgb, var(--md-sys-color-scrim) 68%, transparent);
-  backdrop-filter: blur(6px);
+  padding: 16px;
+  background: var(--md-scrim-backdrop, color-mix(in srgb, var(--md-sys-color-scrim) 54%, transparent));
+  font-family: var(--font-sans, "Roboto", system-ui, sans-serif);
 }
 
 .apks-shell {
-  width: min(1180px, 100%);
-  height: min(880px, 94dvh);
+  width: min(1160px, 100%);
+  max-width: 100%;
+  height: min(860px, 92dvh);
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
-  border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-corner-xl);
   box-shadow: var(--md-sys-elevation-3);
   overflow: hidden;
+  font-family: var(--font-sans, "Roboto", system-ui, sans-serif);
 }
 
+.apks-shell .mono {
+  font-family: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+/* MD3 Top App Bar */
 .apks-topbar {
   flex-shrink: 0;
+  min-height: 60px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
+  gap: 10px;
+  padding: 8px 12px 8px 16px;
   background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .apks-brand {
@@ -405,8 +446,8 @@ const APK_STUDIO_CSS = `
 
 .apks-brand-icon {
   flex-shrink: 0;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -418,35 +459,26 @@ const APK_STUDIO_CSS = `
 .apks-brand-text {
   min-width: 0;
   flex: 1;
-}
-
-.apks-title-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .apks-title {
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--md-sys-color-on-surface);
-}
-
-.apks-free-pill {
-  padding: 2px 9px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--md-sys-color-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .apks-subtitle {
-  margin-top: 2px;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.3;
   color: var(--md-sys-color-on-surface-variant);
   white-space: nowrap;
   overflow: hidden;
@@ -456,41 +488,55 @@ const APK_STUDIO_CSS = `
 .apks-topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.apks-close-btn {
-  width: 36px;
+.apks-topbar-archive {
   height: 36px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.apks-icon-action {
+  width: 40px;
+  height: 40px;
   border-radius: var(--md-sys-shape-corner-full);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-high);
+  border: none;
+  background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
-  transition: background 140ms ease, color 140ms ease;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.apks-close-btn:hover {
-  background: var(--md-sys-color-surface-container-highest);
+.apks-icon-action:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
   color: var(--md-sys-color-on-surface);
 }
 
-/* Scrollable MD3 Tabs */
+.apks-icon-action:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 14%, transparent);
+}
+
+/* Scrollable MD3 Secondary Tabs (clean 3px bottom indicator, zero pill clutter) */
 .apks-tabs {
   flex-shrink: 0;
   display: flex;
   align-items: stretch;
-  gap: 2px;
-  padding: 0 12px;
-  background: var(--md-sys-color-surface-container-low);
+  gap: 0;
+  padding: 0 8px;
+  background: var(--md-sys-color-surface-container);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .apks-tabs::-webkit-scrollbar {
@@ -500,31 +546,38 @@ const APK_STUDIO_CSS = `
 .apks-tab-btn {
   position: relative;
   flex-shrink: 0;
-  padding: 12px 16px;
+  height: 46px;
+  padding: 0 14px;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 140ms ease, background 140ms ease;
-  border-radius: var(--md-sys-shape-corner-sm) var(--md-sys-shape-corner-sm) 0 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  scroll-snap-align: start;
+  transition: color 150ms ease, background-color 150ms ease;
 }
 
 .apks-tab-btn:hover {
   color: var(--md-sys-color-on-surface);
-  background: color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 6%, transparent);
 }
 
 .apks-tab-btn.is-active {
   color: var(--md-sys-color-primary);
+  font-weight: 600;
 }
 
 .apks-tab-indicator {
   position: absolute;
-  left: 14px;
-  right: 14px;
+  left: 10px;
+  right: 10px;
   bottom: 0;
   height: 3px;
   border-radius: 3px 3px 0 0;
@@ -535,7 +588,9 @@ const APK_STUDIO_CSS = `
 .apks-body {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 16px 18px;
   background: var(--md-sys-color-surface);
   display: flex;
@@ -545,7 +600,9 @@ const APK_STUDIO_CSS = `
 .apks-tab-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
 }
 
 .apks-tab-fill {
@@ -556,7 +613,8 @@ const APK_STUDIO_CSS = `
 .apks-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .apks-row-gap {
@@ -564,17 +622,19 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-/* Cards */
+/* MD3 Tonal Surface Cards (zero glowing borders) */
 .apks-card {
   background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   border-radius: var(--md-sys-shape-corner-lg);
-  padding: 16px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .apks-card--compact {
@@ -588,56 +648,69 @@ const APK_STUDIO_CSS = `
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.apks-card-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--md-sys-color-on-surface);
+}
+
+.apks-card-title-icon {
+  color: var(--md-sys-color-primary);
+  flex-shrink: 0;
 }
 
 .apks-card-title {
   margin: 0;
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
 }
 
 .apks-card-desc {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-size: 12.5px;
+  line-height: 1.45;
   color: var(--md-sys-color-on-surface-variant);
 }
 
 .apks-section-heading {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   color: var(--md-sys-color-on-surface-variant);
-  padding: 4px 2px 0;
+  padding: 4px 4px 0;
 }
 
-/* Hero Card */
+/* Hero Tonal Card */
 .apks-hero-card {
-  background: linear-gradient(
-    135deg,
-    var(--md-sys-color-surface-container-high),
-    var(--md-sys-color-surface-container)
-  );
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-xl);
-  padding: 18px;
-  box-shadow: var(--md-sys-elevation-1);
+  background: var(--md-sys-color-surface-container-high);
+  border: none;
+  border-radius: var(--md-sys-shape-corner-lg);
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+  min-width: 0;
 }
 
 .apks-hero-main {
   display: flex;
   align-items: flex-start;
   gap: 14px;
+  min-width: 0;
 }
 
 .apks-hero-avatar {
   flex-shrink: 0;
-  width: 56px;
-  height: 56px;
+  width: 52px;
+  height: 52px;
   border-radius: var(--md-sys-shape-corner-lg);
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
@@ -649,42 +722,61 @@ const APK_STUDIO_CSS = `
 .apks-hero-meta {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .apks-hero-title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .apks-hero-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
   color: var(--md-sys-color-on-surface);
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .apks-pkg-copy {
-  margin-top: 3px;
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 9px;
   border: none;
   border-radius: var(--md-sys-shape-corner-sm);
-  background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+  background: var(--md-sys-color-surface-container-low);
   color: var(--md-sys-color-primary);
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 140ms ease;
+}
+
+.apks-pkg-copy span {
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 
+.apks-pkg-copy svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
 .apks-pkg-copy:hover {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+  background: var(--md-sys-color-surface-container);
 }
 
 .apks-hero-path {
-  margin-top: 6px;
   font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
   white-space: nowrap;
@@ -695,28 +787,32 @@ const APK_STUDIO_CSS = `
 .apks-hero-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .apks-stat-tile {
   background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   border-radius: var(--md-sys-shape-corner-md);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .apks-stat-label {
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--md-sys-color-on-surface-variant);
 }
 
 .apks-stat-value {
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
 }
 
 .apks-quick-actions {
@@ -724,6 +820,7 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 /* MD3 Buttons */
@@ -734,19 +831,24 @@ const APK_STUDIO_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 9px 16px;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 16px;
   border-radius: var(--md-sys-shape-corner-full);
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   cursor: pointer;
-  transition: filter 140ms ease, background 140ms ease, opacity 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, filter 140ms ease, opacity 140ms ease;
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .apks-btn-xs {
-  padding: 6px 12px;
+  min-height: 32px;
+  padding: 0 12px;
   font-size: 12px;
+  gap: 5px;
 }
 
 .apks-btn-filled {
@@ -756,7 +858,7 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-btn-filled:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
 }
 
 .apks-btn-tonal {
@@ -766,7 +868,7 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-btn-tonal:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
 }
 
 .apks-btn-outlined {
@@ -783,6 +885,7 @@ const APK_STUDIO_CSS = `
   border: none;
   background: transparent;
   color: var(--md-sys-color-primary);
+  padding: 0 10px;
 }
 
 .apks-btn-text:hover:not(:disabled) {
@@ -793,7 +896,7 @@ const APK_STUDIO_CSS = `
 .apks-btn-tonal:disabled,
 .apks-btn-outlined:disabled,
 .apks-btn-text:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -801,10 +904,12 @@ const APK_STUDIO_CSS = `
 .apks-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  gap: 4px;
+  padding: 3px 9px;
   border-radius: var(--md-sys-shape-corner-full);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .apks-badge--primary {
@@ -833,18 +938,25 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-count-pill {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-highest);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .apks-chip-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .apks-chip-strip {
@@ -852,20 +964,32 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  max-width: 100%;
   padding-bottom: 2px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.apks-chip-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .apks-chip {
   flex-shrink: 0;
-  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--md-sys-shape-corner-sm);
   border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container);
+  background: transparent;
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .apks-chip:hover {
@@ -876,7 +1000,8 @@ const APK_STUDIO_CSS = `
 .apks-chip.is-selected {
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
-  border-color: var(--md-sys-color-primary);
+  border-color: transparent;
+  font-weight: 600;
 }
 
 /* Certificate Grid */
@@ -884,40 +1009,64 @@ const APK_STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .apks-cert-row {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
   font-size: 12.5px;
+  min-width: 0;
 }
 
 .apks-cert-label {
   color: var(--md-sys-color-on-surface-variant);
-  font-weight: 600;
+  font-weight: 500;
+  font-size: 12px;
 }
 
 .apks-cert-value {
   color: var(--md-sys-color-on-surface);
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .apks-cert-copy {
-  padding: 4px 8px;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: none;
   border-radius: var(--md-sys-shape-corner-sm);
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
   text-align: left;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  transition: background-color 140ms ease;
+}
+
+.apks-cert-copy span {
+  min-width: 0;
+  flex: 1;
   word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.apks-cert-copy svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--md-sys-color-primary);
 }
 
 .apks-cert-copy:hover {
-  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-highest);
 }
 
 .apks-unsigned-box {
@@ -926,18 +1075,33 @@ const APK_STUDIO_CSS = `
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px;
+  padding: 12px 14px;
   border-radius: var(--md-sys-shape-corner-md);
   background: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.apks-unsigned-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.apks-unsigned-text svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
 /* Accordions */
 .apks-accordions-stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .apks-accordion {
@@ -948,17 +1112,20 @@ const APK_STUDIO_CSS = `
 
 .apks-accordion-header {
   width: 100%;
+  min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   text-align: left;
+  transition: background-color 140ms ease;
 }
 
 .apks-accordion-header:hover {
@@ -969,9 +1136,14 @@ const APK_STUDIO_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .apks-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   transition: transform 160ms ease;
   color: var(--md-sys-color-on-surface-variant);
 }
@@ -981,12 +1153,11 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-accordion-body {
-  padding: 0 14px 14px;
+  padding: 10px 14px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   border-top: 1px solid var(--md-sys-color-outline-variant);
-  padding-top: 12px;
 }
 
 .apks-list-scroll {
@@ -999,64 +1170,114 @@ const APK_STUDIO_CSS = `
 
 .apks-list-row {
   width: 100%;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--md-sys-shape-corner-sm);
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface);
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 .apks-list-row:hover {
-  border-color: var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-high);
 }
 
 .apks-list-row-text {
+  min-width: 0;
+  flex: 1;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.apks-copy-hint {
+.apks-copy-icon {
   flex-shrink: 0;
-  font-size: 11px;
-  color: var(--md-sys-color-primary);
-  opacity: 0;
-  transition: opacity 120ms ease;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.7;
+  transition: color 120ms ease, opacity 120ms ease;
 }
 
-.apks-list-row:hover .apks-copy-hint {
+.apks-list-row:hover .apks-copy-icon {
+  color: var(--md-sys-color-primary);
   opacity: 1;
 }
 
-/* Inputs & Selects */
+/* Search & Input Controls (zero glowing focus rings) */
+.apks-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  min-width: 0;
+  width: 100%;
+}
+
+.apks-search-icon {
+  position: absolute;
+  left: 12px;
+  display: inline-flex;
+  color: var(--md-sys-color-on-surface-variant);
+  pointer-events: none;
+}
+
+.apks-search-wrap .apks-input {
+  padding-left: 36px;
+  padding-right: 34px;
+}
+
+.apks-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.apks-search-clear:hover {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+}
+
 .apks-input,
 .apks-select {
   width: 100%;
   min-width: 0;
-  padding: 9px 12px;
+  max-width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
   border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
-  font-size: 13.5px;
+  font-size: 13px;
   outline: none;
   transition: border-color 140ms ease;
 }
 
 .apks-input--compact {
-  padding: 7px 10px;
+  min-height: 34px;
+  padding: 6px 10px;
   font-size: 12.5px;
 }
 
 .apks-input:focus,
 .apks-select:focus {
   border-color: var(--md-sys-color-primary);
+  outline: none;
 }
 
 .apks-select {
@@ -1065,7 +1286,7 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--md-sys-color-on-surface-variant);
 }
@@ -1081,14 +1302,27 @@ const APK_STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .apks-field-inline {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 240px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.apks-input-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.apks-input-action-row .apks-input {
+  flex: 1 1 auto;
 }
 
 /* MD3 Switch */
@@ -1098,9 +1332,10 @@ const APK_STUDIO_CSS = `
   gap: 10px;
   cursor: pointer;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--md-sys-color-on-surface);
   user-select: none;
+  min-width: 0;
 }
 
 .apks-switch-row input {
@@ -1112,23 +1347,25 @@ const APK_STUDIO_CSS = `
 
 .apks-switch-track {
   position: relative;
-  width: 44px;
-  height: 24px;
+  flex-shrink: 0;
+  width: 46px;
+  height: 26px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-highest);
-  border: 1px solid var(--md-sys-color-outline);
-  transition: background 150ms ease, border-color 150ms ease;
+  border: 2px solid var(--md-sys-color-outline);
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 .apks-switch-thumb {
   position: absolute;
-  top: 3px;
+  top: 50%;
   left: 3px;
   width: 16px;
   height: 16px;
   border-radius: 50%;
   background: var(--md-sys-color-outline);
-  transition: transform 150ms ease, background 150ms ease;
+  transform: translateY(-50%);
+  transition: transform 150ms ease, width 150ms ease, height 150ms ease, background-color 150ms ease;
 }
 
 .apks-switch-row input:checked + .apks-switch-track {
@@ -1137,7 +1374,9 @@ const APK_STUDIO_CSS = `
 }
 
 .apks-switch-row input:checked + .apks-switch-track .apks-switch-thumb {
-  transform: translateX(20px);
+  width: 18px;
+  height: 18px;
+  transform: translate(19px, -50%);
   background: var(--md-sys-color-on-primary);
 }
 
@@ -1151,35 +1390,43 @@ const APK_STUDIO_CSS = `
   user-select: none;
 }
 
+.apks-inline-check input {
+  accent-color: var(--md-sys-color-primary);
+}
+
 /* AXML Editor */
 .apks-axml-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-toolbar-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-find-group {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 220px;
-  flex: 1;
-  max-width: 380px;
+  min-width: 0;
+  flex: 1 1 200px;
+  max-width: 420px;
 }
 
 .apks-code-shell {
   flex: 1;
-  min-height: 360px;
+  min-height: 320px;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-corner-md);
@@ -1189,12 +1436,12 @@ const APK_STUDIO_CSS = `
 
 .apks-code-gutter {
   flex-shrink: 0;
-  width: 48px;
+  width: 44px;
   padding: 12px 6px;
   background: var(--md-sys-color-surface-container-low);
   border-right: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 20px;
   text-align: right;
   overflow: hidden;
@@ -1207,8 +1454,9 @@ const APK_STUDIO_CSS = `
 
 .apks-code-editor {
   flex: 1;
+  min-width: 0;
   width: 100%;
-  min-height: 360px;
+  min-height: 320px;
   padding: 12px;
   border: none;
   background: transparent;
@@ -1231,10 +1479,11 @@ const APK_STUDIO_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
+  min-width: 0;
 }
 
 /* ARSC Translator */
@@ -1243,21 +1492,26 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-.apks-arsc-controls .apks-input {
-  flex: 1;
-  min-width: 200px;
+.apks-arsc-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-arsc-savebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--md-sys-color-outline-variant);
+  min-width: 0;
 }
 
 .apks-arsc-list {
@@ -1267,24 +1521,24 @@ const APK_STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-right: 2px;
+  min-width: 0;
 }
 
 .apks-arsc-item {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--md-sys-shape-corner-md);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   background: var(--md-sys-color-surface-container-low);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .apks-arsc-item.is-dirty {
-  border-color: var(--md-sys-color-primary);
   background: color-mix(
     in srgb,
-    var(--md-sys-color-primary-container) 24%,
+    var(--md-sys-color-primary-container) 28%,
     var(--md-sys-color-surface-container-low)
   );
 }
@@ -1295,24 +1549,28 @@ const APK_STUDIO_CSS = `
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-arsc-key-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-arsc-key {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
 }
 
 .apks-arsc-meta {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
 }
 
 .apks-arsc-textarea {
@@ -1325,7 +1583,7 @@ const APK_STUDIO_CSS = `
   padding: 8px 0;
 }
 
-/* Segmented Control & Forms */
+/* MD3 Segmented Button & Forms */
 .apks-segmented {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1333,33 +1591,57 @@ const APK_STUDIO_CSS = `
   border-radius: var(--md-sys-shape-corner-full);
   overflow: hidden;
   background: var(--md-sys-color-surface-container-low);
+  min-width: 0;
+  width: 100%;
 }
 
 .apks-seg-btn {
-  padding: 10px 12px;
+  min-height: 40px;
+  padding: 6px 10px;
   border: none;
-  border-right: 1px solid var(--md-sys-color-outline-variant);
+  border-right: 1px solid var(--md-sys-color-outline);
   background: transparent;
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.apks-seg-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apks-seg-btn svg {
+  flex-shrink: 0;
 }
 
 .apks-seg-btn:last-child {
   border-right: none;
 }
 
+.apks-seg-btn:hover:not(.is-active) {
+  background: var(--md-sys-color-surface-container-high);
+}
+
 .apks-seg-btn.is-active {
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
 }
 
 .apks-form-grid {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .apks-form-footer {
@@ -1368,41 +1650,63 @@ const APK_STUDIO_CSS = `
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--md-sys-color-outline-variant);
+  min-width: 0;
+}
+
+.apks-source-hint {
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .apks-info-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-  font-size: 13px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.apks-info-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--md-sys-color-primary);
 }
 
 .apks-pem-area {
   font-size: 11.5px;
   resize: vertical;
+  line-height: 1.45;
 }
 
 .apks-result-card {
   margin-top: 4px;
   padding: 14px;
   border-radius: var(--md-sys-shape-corner-md);
-  border: 1px solid var(--md-sys-color-primary);
-  background: color-mix(
-    in srgb,
-    var(--md-sys-color-primary-container) 22%,
-    var(--md-sys-color-surface-container)
-  );
+  border: none;
+  background: var(--md-sys-color-surface-container-high);
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .apks-result-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   color: var(--md-sys-color-primary);
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
 /* Installed Apps */
@@ -1411,11 +1715,7 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.apks-installed-controls .apks-input {
-  flex: 1;
-  min-width: 220px;
+  min-width: 0;
 }
 
 .apks-installed-bar {
@@ -1424,6 +1724,7 @@ const APK_STUDIO_CSS = `
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-target-hint {
@@ -1432,6 +1733,7 @@ const APK_STUDIO_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .apks-apps-list {
@@ -1441,6 +1743,7 @@ const APK_STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .apks-app-card {
@@ -1451,8 +1754,39 @@ const APK_STUDIO_CSS = `
   flex-wrap: wrap;
   padding: 12px 14px;
   border-radius: var(--md-sys-shape-corner-lg);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   background: var(--md-sys-color-surface-container-low);
+  min-width: 0;
+  transition: background-color 140ms ease;
+}
+
+.apks-app-card:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.apks-app-leading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.apks-app-avatar {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.apks-app-avatar--system {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .apks-app-main {
@@ -1466,23 +1800,27 @@ const APK_STUDIO_CSS = `
 .apks-app-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .apks-app-name {
-  font-size: 14.5px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
-}
-
-.apks-app-pkg {
-  font-size: 12.5px;
-  color: var(--md-sys-color-primary);
   overflow-wrap: anywhere;
 }
 
+.apks-app-pkg {
+  font-size: 12px;
+  color: var(--md-sys-color-primary);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 .apks-app-path {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
   white-space: nowrap;
   overflow: hidden;
@@ -1494,6 +1832,7 @@ const APK_STUDIO_CSS = `
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 /* States */
@@ -1506,47 +1845,78 @@ const APK_STUDIO_CSS = `
   justify-content: center;
   gap: 12px;
   text-align: center;
-  padding: 24px;
+  padding: 24px 16px;
+  min-width: 0;
 }
 
 .apks-empty-card {
-  width: min(560px, 100%);
-  padding: 22px;
+  width: min(520px, 100%);
+  padding: 22px 18px;
   border-radius: var(--md-sys-shape-corner-xl);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   background: var(--md-sys-color-surface-container-low);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
+}
+
+.apks-empty-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.apks-empty-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.apks-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
 }
 
 .apks-state-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
 }
 
 .apks-state-sub {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--md-sys-color-on-surface-variant);
-  max-width: 520px;
-  word-break: break-all;
+  max-width: 480px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .apks-muted-text {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
 .apks-muted-empty {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--md-sys-color-on-surface-variant);
-  padding: 6px 0;
+  padding: 4px 0;
 }
 
 .apks-error-banner {
-  width: min(560px, 100%);
+  width: min(520px, 100%);
   padding: 14px 16px;
   border-radius: var(--md-sys-shape-corner-lg);
   background: var(--md-sys-color-error-container);
@@ -1554,15 +1924,23 @@ const APK_STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
+  font-size: 12.5px;
   text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.apks-error-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
 }
 
 .apks-spinner {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  border: 3px solid var(--md-sys-color-outline-variant);
+  border: 3px solid var(--md-sys-color-surface-container-highest);
   border-top-color: var(--md-sys-color-primary);
   animation: apks-spin 0.8s linear infinite;
 }
@@ -1573,16 +1951,92 @@ const APK_STUDIO_CSS = `
   }
 }
 
-@media (max-width: 760px) {
+/* ==========================================================================
+   Mobile Full-Screen MD3 Layout (<= 680px, tuned for 390px Android screens)
+   ========================================================================== */
+@media (max-width: 680px) {
   .apks-backdrop {
     padding: 0;
   }
 
   .apks-shell {
-    width: 100%;
+    width: 100vw;
+    max-width: 100%;
     height: 100dvh;
     border-radius: 0;
-    border: none;
+    box-shadow: none;
+  }
+
+  /* Crisp 52px MD3 Top App Bar */
+  .apks-topbar {
+    height: 52px;
+    min-height: 52px;
+    padding: 0 6px 0 12px;
+    gap: 8px;
+  }
+
+  .apks-brand {
+    gap: 10px;
+  }
+
+  .apks-brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--md-sys-shape-corner-sm);
+  }
+
+  .apks-title {
+    font-size: 15px;
+  }
+
+  .apks-subtitle {
+    font-size: 11px;
+  }
+
+  .apks-topbar-archive {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+  }
+
+  .apks-topbar-archive-label {
+    display: none;
+  }
+
+  .apks-tabs {
+    padding: 0 4px;
+  }
+
+  .apks-tab-btn {
+    height: 44px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    gap: 6px;
+  }
+
+  .apks-body {
+    padding: 12px;
+  }
+
+  .apks-card {
+    padding: 12px;
+    border-radius: var(--md-sys-shape-corner-md);
+  }
+
+  .apks-hero-card {
+    padding: 14px 12px;
+    border-radius: var(--md-sys-shape-corner-md);
+  }
+
+  .apks-hero-avatar {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--md-sys-shape-corner-md);
+  }
+
+  .apks-hero-title {
+    font-size: 16px;
   }
 
   .apks-hero-stats {
@@ -1590,26 +2044,97 @@ const APK_STUDIO_CSS = `
   }
 
   .apks-two-col {
-    grid-template-columns: 1fr;
-  }
-
-  .apks-segmented {
-    grid-template-columns: 1fr;
-    border-radius: var(--md-sys-shape-corner-md);
-  }
-
-  .apks-seg-btn {
-    border-right: none;
-    border-bottom: 1px solid var(--md-sys-color-outline-variant);
-  }
-
-  .apks-seg-btn:last-child {
-    border-bottom: none;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .apks-cert-row {
-    grid-template-columns: 1fr;
-    gap: 3px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .apks-field-inline {
+    flex-direction: column;
+    align-items: stretch;
+    flex-basis: 100%;
+    gap: 5px;
+  }
+
+  .apks-find-group {
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+
+  .apks-code-gutter {
+    width: 38px;
+    padding: 10px 4px;
+    font-size: 11px;
+  }
+
+  .apks-code-editor {
+    padding: 10px;
+    font-size: 12px;
+  }
+
+  .apks-empty-input-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .apks-empty-actions .apks-btn-tonal,
+  .apks-empty-actions .apks-btn-outlined {
+    width: 100%;
+  }
+
+  .apks-seg-btn {
+    padding: 6px 6px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .apks-form-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .apks-form-footer .apks-btn-filled {
+    width: 100%;
+  }
+
+  .apks-arsc-savebar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .apks-arsc-savebar .apks-btn-filled {
+    width: 100%;
+  }
+
+  .apks-app-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .apks-app-actions .apks-btn-filled,
+  .apks-app-actions .apks-btn-tonal {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .apks-quick-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .apks-quick-actions > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .apks-quick-actions button {
+    padding: 0 10px;
+    font-size: 12px;
   }
 }
 `;

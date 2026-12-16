@@ -1,11 +1,32 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { FileEntry } from "../types";
+import {
+  AlertTriangle,
+  ArrowDownAZ,
+  Check,
+  Clock,
+  Eye,
+  EyeOff,
+  File,
+  FileArchive,
+  FilePlus,
+  FileType,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  Link2,
+  Pencil,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { FileEntry, SortBy } from "../types";
 import {
   getPathBasename,
   pluralizeRu,
+  SORT_OPTIONS,
   validateSingleName,
 } from "../utils/format";
-import { CloseIcon } from "./Icons";
 
 export type ArchiveCreateFormat = "zip" | "tar_gz" | "tar" | "seven_z";
 
@@ -49,6 +70,17 @@ export interface ActionModalsProps {
   ) => Promise<void> | void;
 }
 
+export interface SortFilterModalProps {
+  open: boolean;
+  sortBy: SortBy;
+  showHidden: boolean;
+  filterQuery: string;
+  onSortChange: (sortBy: SortBy) => void;
+  onToggleHidden: () => void;
+  onFilterChange: (query: string) => void;
+  onClose: () => void;
+}
+
 const ARCHIVE_FORMATS: {
   value: ArchiveCreateFormat;
   label: string;
@@ -60,10 +92,10 @@ const ARCHIVE_FORMATS: {
   { value: "seven_z", label: "7Z", ext: ".7z" },
 ];
 
-const MD3_DIALOG_STYLE_ID = "md3-action-dialogs-styles";
+const RS_DIALOG_STYLE_ID = "rs-action-dialogs-styles";
 
-const MD3_DIALOG_CSS = `
-.md3-dialog-scrim {
+const RS_DIALOG_CSS = `
+.rs-dlg-scrim {
   position: fixed;
   inset: 0;
   z-index: 70;
@@ -73,9 +105,26 @@ const MD3_DIALOG_CSS = `
   padding: 16px;
   background: color-mix(in srgb, var(--md-sys-color-scrim) 54%, transparent);
   backdrop-filter: blur(2px);
+  animation: rs-dlg-fade 0.14s ease-out;
 }
-.md3-dialog-card {
-  width: min(460px, 100%);
+.rs-dlg-scrim--sheet {
+  align-items: flex-end;
+  padding: 0;
+}
+@keyframes rs-dlg-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes rs-dlg-pop {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes rs-dlg-sheet-up {
+  from { opacity: 0.92; transform: translateY(22px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rs-dlg-card {
+  width: min(440px, 100%);
   max-height: 88dvh;
   display: flex;
   flex-direction: column;
@@ -85,24 +134,55 @@ const MD3_DIALOG_CSS = `
   border: 1px solid var(--md-sys-color-outline-variant);
   box-shadow: var(--md-sys-elevation-3);
   overflow: hidden;
+  animation: rs-dlg-pop 0.16s cubic-bezier(0.2, 0, 0, 1);
 }
-.md3-dialog-header {
+.rs-dlg-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 20px 20px 10px;
+  gap: 10px;
+  padding: 18px 18px 10px;
 }
-.md3-dialog-title {
+.rs-dlg-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.rs-dlg-badge {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.rs-dlg-badge--danger {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+.rs-dlg-badge--tertiary {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+}
+.rs-dlg-title {
   margin: 0;
-  font-size: 19px;
+  font-family: var(--font-sans);
+  font-size: 18px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.md3-dialog-title--danger {
+.rs-dlg-title--danger {
   color: var(--md-sys-color-error);
 }
-.md3-dialog-close {
+.rs-dlg-close {
+  flex: 0 0 34px;
   width: 34px;
   height: 34px;
   border: none;
@@ -114,35 +194,36 @@ const MD3_DIALOG_CSS = `
   justify-content: center;
   cursor: pointer;
 }
-.md3-dialog-close:hover:not(:disabled) {
+.rs-dlg-close:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
   color: var(--md-sys-color-on-surface);
 }
-.md3-dialog-body {
-  padding: 8px 20px 16px;
+.rs-dlg-body {
+  padding: 8px 18px 14px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-.md3-dialog-path-box {
+.rs-dlg-path-box {
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--md-sys-shape-corner-md);
   background: var(--md-sys-color-surface-container);
   border: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   overflow-wrap: anywhere;
 }
-.md3-dialog-label {
+.rs-dlg-label {
   display: block;
   margin-bottom: 5px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--md-sys-color-on-surface-variant);
 }
-.md3-dialog-input {
+.rs-dlg-input {
   width: 100%;
   height: 44px;
   padding: 0 12px;
@@ -150,77 +231,90 @@ const MD3_DIALOG_CSS = `
   border: 1px solid var(--md-sys-color-outline);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
-  font-size: 13.5px;
+  font-family: var(--font-mono);
+  font-size: 13px;
   outline: none;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.md3-dialog-input:focus {
+.rs-dlg-input:focus {
   border-color: var(--md-sys-color-primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
 }
-.md3-dialog-input:disabled {
+.rs-dlg-input:disabled {
   opacity: 0.55;
 }
-.md3-dialog-error {
+.rs-dlg-error {
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--md-sys-shape-corner-sm);
   background: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
-  font-size: 12.5px;
+  font-size: 12px;
 }
-.md3-dialog-text {
+.rs-dlg-text {
   margin: 0;
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.48;
   color: var(--md-sys-color-on-surface-variant);
 }
-.md3-dialog-list {
+.rs-dlg-list {
   margin: 0;
-  padding: 10px 12px;
+  padding: 8px 10px;
   list-style: none;
   border-radius: var(--md-sys-shape-corner-md);
   background: var(--md-sys-color-surface-container);
   border: 1px solid var(--md-sys-color-outline-variant);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12.5px;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: var(--md-sys-color-on-surface);
 }
-.md3-format-row {
+.rs-dlg-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rs-dlg-list-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rs-dlg-format-row {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
-.md3-format-chip {
+.rs-dlg-format-chip {
   height: 36px;
   border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.md3-format-chip:hover:not(:disabled) {
+.rs-dlg-format-chip:hover:not(:disabled) {
   background: var(--md-sys-color-surface-container-highest);
   color: var(--md-sys-color-on-surface);
 }
-.md3-format-chip--active {
+.rs-dlg-format-chip.is-active {
   background: var(--md-sys-color-primary-container);
   border-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary-container);
 }
-.md3-dialog-footer {
+.rs-dlg-footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px 18px;
+  padding: 10px 18px 16px;
 }
-.md3-dialog-card .md3-btn-text {
+.rs-dlg-btn-text {
   height: 40px;
   padding: 0 16px;
   border: none;
@@ -231,10 +325,10 @@ const MD3_DIALOG_CSS = `
   font-weight: 600;
   cursor: pointer;
 }
-.md3-dialog-card .md3-btn-text:hover:not(:disabled) {
+.rs-dlg-btn-text:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
 }
-.md3-dialog-card .md3-btn-filled {
+.rs-dlg-btn-filled {
   height: 40px;
   padding: 0 20px;
   border: none;
@@ -245,30 +339,196 @@ const MD3_DIALOG_CSS = `
   font-weight: 600;
   cursor: pointer;
 }
-.md3-dialog-card .md3-btn-filled:hover:not(:disabled) {
+.rs-dlg-btn-filled:hover:not(:disabled) {
   filter: brightness(1.06);
 }
-.md3-dialog-card .md3-btn-filled--danger {
+.rs-dlg-btn-filled--danger {
   background: var(--md-sys-color-error);
   color: var(--md-sys-color-on-error);
 }
-.md3-dialog-card .md3-btn-filled--tertiary {
+.rs-dlg-btn-filled--tertiary {
   background: var(--md-sys-color-tertiary);
   color: var(--md-sys-color-on-tertiary);
 }
-.md3-dialog-card .md3-btn-text:disabled,
-.md3-dialog-card .md3-btn-filled:disabled {
+.rs-dlg-btn-text:disabled,
+.rs-dlg-btn-filled:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* SortFilterModal MD3 Bottom Sheet */
+.rs-sf-sheet {
+  width: min(480px, 100%);
+  max-height: 85dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  border-top-left-radius: var(--md-sys-shape-corner-xl);
+  border-top-right-radius: var(--md-sys-shape-corner-xl);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  animation: rs-dlg-sheet-up 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+.rs-sf-handle-row {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+.rs-sf-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-outline);
+  opacity: 0.45;
+}
+.rs-sf-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-high);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.rs-sf-search:focus-within {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+}
+.rs-sf-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-size: 13.5px;
+}
+.rs-sf-search-clear {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.rs-sf-sort-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.rs-sf-sort-btn {
+  min-height: 46px;
+  padding: 8px 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.rs-sf-sort-btn:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+.rs-sf-sort-btn.is-active {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  border-color: transparent;
+  font-weight: 600;
+}
+.rs-sf-sort-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rs-sf-toggle-row {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.rs-sf-toggle-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.rs-sf-toggle-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  display: block;
+}
+.rs-sf-toggle-sub {
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+  display: block;
+}
+.rs-sf-switch {
+  flex-shrink: 0;
+  width: 44px;
+  height: 26px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-highest);
+  border: 2px solid var(--md-sys-color-outline);
+  position: relative;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.rs-sf-switch::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-outline);
+  transform: translateY(-50%);
+  transition: left 0.16s ease, width 0.16s ease, height 0.16s ease, background-color 0.16s ease;
+}
+.rs-sf-switch.is-on {
+  background: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+}
+.rs-sf-switch.is-on::after {
+  left: 20px;
+  width: 18px;
+  height: 18px;
+  background: var(--md-sys-color-on-primary);
 }
 `;
 
 function ensureDialogStyles() {
   if (typeof document === "undefined") return;
-  if (document.getElementById(MD3_DIALOG_STYLE_ID)) return;
+  if (document.getElementById(RS_DIALOG_STYLE_ID)) return;
   const style = document.createElement("style");
-  style.id = MD3_DIALOG_STYLE_ID;
-  style.textContent = MD3_DIALOG_CSS;
+  style.id = RS_DIALOG_STYLE_ID;
+  style.textContent = RS_DIALOG_CSS;
   document.head.appendChild(style);
 }
 
@@ -302,6 +562,20 @@ function defaultArchiveFilename(sources: string[], ext: string): string {
     }
   }
   return `archive${ext}`;
+}
+
+function renderSortIcon(sortBy: SortBy) {
+  switch (sortBy) {
+    case "size":
+      return <HardDrive size={16} />;
+    case "modified":
+      return <Clock size={16} />;
+    case "kind":
+      return <FileType size={16} />;
+    case "name":
+    default:
+      return <ArrowDownAZ size={16} />;
+  }
 }
 
 export function ActionModals({
@@ -457,52 +731,63 @@ export function ActionModals({
 
   return (
     <div
-      className="md3-dialog-scrim"
+      className="rs-dlg-scrim"
       role="dialog"
       aria-modal="true"
       onClick={() => {
         if (!submitting) onClose();
       }}
     >
-      <div className="md3-dialog-card" onClick={(e) => e.stopPropagation()}>
+      <div className="rs-dlg-card" onClick={(e) => e.stopPropagation()}>
         {/* 1, 2, 4: Create Dir / Create File / Rename */}
         {(modal.kind === "create_dir" ||
           modal.kind === "create_file" ||
           modal.kind === "rename") && (
           <form onSubmit={handleNameFormSubmit}>
-            <div className="md3-dialog-header">
-              <h2 className="md3-dialog-title">
-                {modal.kind === "create_dir"
-                  ? "Новая папка"
-                  : modal.kind === "create_file"
-                    ? "Новый файл"
-                    : "Переименовать"}
-              </h2>
+            <div className="rs-dlg-header">
+              <div className="rs-dlg-title-row">
+                <span className="rs-dlg-badge" aria-hidden="true">
+                  {modal.kind === "create_dir" ? (
+                    <FolderPlus size={18} />
+                  ) : modal.kind === "create_file" ? (
+                    <FilePlus size={18} />
+                  ) : (
+                    <Pencil size={18} />
+                  )}
+                </span>
+                <h2 className="rs-dlg-title">
+                  {modal.kind === "create_dir"
+                    ? "Новая папка"
+                    : modal.kind === "create_file"
+                      ? "Новый файл"
+                      : "Переименовать"}
+                </h2>
+              </div>
               <button
                 type="button"
-                className="md3-dialog-close"
+                className="rs-dlg-close"
                 aria-label="Закрыть"
                 disabled={submitting}
                 onClick={onClose}
               >
-                <CloseIcon size={18} />
+                <X size={18} />
               </button>
             </div>
 
-            <div className="md3-dialog-body">
-              <p className="md3-dialog-path-box mono">
+            <div className="rs-dlg-body">
+              <p className="rs-dlg-path-box">
                 {modal.kind === "rename" ? modal.entry.path : modal.parentDir}
               </p>
 
               <div>
-                <label className="md3-dialog-label" htmlFor="md3-entry-name">
+                <label className="rs-dlg-label" htmlFor="rs-entry-name">
                   {modal.kind === "rename" ? "Новое имя" : "Имя"}
                 </label>
                 <input
-                  id="md3-entry-name"
+                  id="rs-entry-name"
                   ref={inputRef}
                   type="text"
-                  className="md3-dialog-input mono"
+                  className="rs-dlg-input"
                   value={nameInput}
                   disabled={submitting}
                   placeholder={
@@ -520,16 +805,16 @@ export function ActionModals({
               </div>
 
               {validationError && (
-                <p className="md3-dialog-error" role="alert">
+                <p className="rs-dlg-error" role="alert">
                   {validationError}
                 </p>
               )}
             </div>
 
-            <div className="md3-dialog-footer">
+            <div className="rs-dlg-footer">
               <button
                 type="button"
-                className="md3-btn-text"
+                className="rs-dlg-btn-text"
                 disabled={submitting}
                 onClick={onClose}
               >
@@ -537,7 +822,7 @@ export function ActionModals({
               </button>
               <button
                 type="submit"
-                className="md3-btn-filled"
+                className="rs-dlg-btn-filled"
                 disabled={submitting}
               >
                 {submitting
@@ -553,33 +838,36 @@ export function ActionModals({
         {/* 3: Create Symlink */}
         {modal.kind === "create_symlink" && (
           <form onSubmit={handleSymlinkSubmit}>
-            <div className="md3-dialog-header">
-              <h2 className="md3-dialog-title">Новый симлинк</h2>
+            <div className="rs-dlg-header">
+              <div className="rs-dlg-title-row">
+                <span className="rs-dlg-badge" aria-hidden="true">
+                  <Link2 size={18} />
+                </span>
+                <h2 className="rs-dlg-title">Новый симлинк</h2>
+              </div>
               <button
                 type="button"
-                className="md3-dialog-close"
+                className="rs-dlg-close"
                 aria-label="Закрыть"
                 disabled={submitting}
                 onClick={onClose}
               >
-                <CloseIcon size={18} />
+                <X size={18} />
               </button>
             </div>
 
-            <div className="md3-dialog-body">
-              <p className="md3-dialog-path-box mono">
-                Каталог: {modal.parentDir}
-              </p>
+            <div className="rs-dlg-body">
+              <p className="rs-dlg-path-box">Каталог: {modal.parentDir}</p>
 
               <div>
-                <label className="md3-dialog-label" htmlFor="md3-symlink-name">
+                <label className="rs-dlg-label" htmlFor="rs-symlink-name">
                   Имя ссылки
                 </label>
                 <input
-                  id="md3-symlink-name"
+                  id="rs-symlink-name"
                   ref={inputRef}
                   type="text"
-                  className="md3-dialog-input mono"
+                  className="rs-dlg-input"
                   value={nameInput}
                   disabled={submitting}
                   placeholder="Например: current_apk"
@@ -591,16 +879,13 @@ export function ActionModals({
               </div>
 
               <div>
-                <label
-                  className="md3-dialog-label"
-                  htmlFor="md3-symlink-target"
-                >
+                <label className="rs-dlg-label" htmlFor="rs-symlink-target">
                   Целевой путь
                 </label>
                 <input
-                  id="md3-symlink-target"
+                  id="rs-symlink-target"
                   type="text"
-                  className="md3-dialog-input mono"
+                  className="rs-dlg-input"
                   value={targetInput}
                   disabled={submitting}
                   placeholder="Например: /storage/emulated/0/Download"
@@ -612,23 +897,23 @@ export function ActionModals({
               </div>
 
               {nameInput.trim() && targetInput.trim() && (
-                <p className="md3-dialog-path-box mono">
+                <p className="rs-dlg-path-box">
                   {joinPath(modal.parentDir, nameInput.trim())} →{" "}
                   {targetInput.trim()}
                 </p>
               )}
 
               {validationError && (
-                <p className="md3-dialog-error" role="alert">
+                <p className="rs-dlg-error" role="alert">
                   {validationError}
                 </p>
               )}
             </div>
 
-            <div className="md3-dialog-footer">
+            <div className="rs-dlg-footer">
               <button
                 type="button"
-                className="md3-btn-text"
+                className="rs-dlg-btn-text"
                 disabled={submitting}
                 onClick={onClose}
               >
@@ -636,7 +921,7 @@ export function ActionModals({
               </button>
               <button
                 type="submit"
-                className="md3-btn-filled"
+                className="rs-dlg-btn-filled"
                 disabled={submitting}
               >
                 {submitting ? "Создание..." : "Создать ссылку"}
@@ -648,23 +933,31 @@ export function ActionModals({
         {/* 5: Delete */}
         {modal.kind === "delete" && (
           <>
-            <div className="md3-dialog-header">
-              <h2 className="md3-dialog-title md3-dialog-title--danger">
-                Удалить выбранное?
-              </h2>
+            <div className="rs-dlg-header">
+              <div className="rs-dlg-title-row">
+                <span
+                  className="rs-dlg-badge rs-dlg-badge--danger"
+                  aria-hidden="true"
+                >
+                  <Trash2 size={18} />
+                </span>
+                <h2 className="rs-dlg-title rs-dlg-title--danger">
+                  Удалить выбранное?
+                </h2>
+              </div>
               <button
                 type="button"
-                className="md3-dialog-close"
+                className="rs-dlg-close"
                 aria-label="Закрыть"
                 disabled={submitting}
                 onClick={onClose}
               >
-                <CloseIcon size={18} />
+                <X size={18} />
               </button>
             </div>
 
-            <div className="md3-dialog-body">
-              <p className="md3-dialog-text">
+            <div className="rs-dlg-body">
+              <p className="rs-dlg-text">
                 Будет удалено:{" "}
                 <strong style={{ color: "var(--md-sys-color-on-surface)" }}>
                   {pluralizeRu(
@@ -677,11 +970,24 @@ export function ActionModals({
                 . Это действие необратимо.
               </p>
 
-              <ul className="md3-dialog-list mono">
+              <ul className="rs-dlg-list">
                 {modal.entries.slice(0, 6).map((item) => (
                   <li key={item.path}>
-                    {item.is_dir ? "📁 " : "📄 "}
-                    {item.name}
+                    {item.is_dir ? (
+                      <Folder
+                        size={14}
+                        style={{ flexShrink: 0, color: "var(--rs-folder)" }}
+                      />
+                    ) : (
+                      <File
+                        size={14}
+                        style={{
+                          flexShrink: 0,
+                          color: "var(--md-sys-color-on-surface-variant)",
+                        }}
+                      />
+                    )}
+                    <span className="rs-dlg-list-name">{item.name}</span>
                   </li>
                 ))}
                 {modal.entries.length > 6 && (
@@ -692,10 +998,10 @@ export function ActionModals({
               </ul>
             </div>
 
-            <div className="md3-dialog-footer">
+            <div className="rs-dlg-footer">
               <button
                 type="button"
-                className="md3-btn-text"
+                className="rs-dlg-btn-text"
                 disabled={submitting}
                 onClick={onClose}
               >
@@ -703,7 +1009,7 @@ export function ActionModals({
               </button>
               <button
                 type="button"
-                className="md3-btn-filled md3-btn-filled--danger"
+                className="rs-dlg-btn-filled rs-dlg-btn-filled--danger"
                 disabled={submitting}
                 onClick={() => onDelete(modal.entries.map((e) => e.path))}
               >
@@ -716,21 +1022,29 @@ export function ActionModals({
         {/* 6: Overwrite confirmation */}
         {modal.kind === "overwrite" && (
           <>
-            <div className="md3-dialog-header">
-              <h2 className="md3-dialog-title">Файл уже существует</h2>
+            <div className="rs-dlg-header">
+              <div className="rs-dlg-title-row">
+                <span
+                  className="rs-dlg-badge rs-dlg-badge--tertiary"
+                  aria-hidden="true"
+                >
+                  <AlertTriangle size={18} />
+                </span>
+                <h2 className="rs-dlg-title">Файл уже существует</h2>
+              </div>
               <button
                 type="button"
-                className="md3-dialog-close"
+                className="rs-dlg-close"
                 aria-label="Закрыть"
                 disabled={submitting}
                 onClick={onClose}
               >
-                <CloseIcon size={18} />
+                <X size={18} />
               </button>
             </div>
 
-            <div className="md3-dialog-body">
-              <p className="md3-dialog-text">
+            <div className="rs-dlg-body">
+              <p className="rs-dlg-text">
                 При{" "}
                 {modal.operation === "copy" ? "копировании" : "перемещении"}{" "}
                 обнаружены совпадающие файлы или папки в каталоге назначения (
@@ -743,17 +1057,17 @@ export function ActionModals({
                 ). Перезаписать их?
               </p>
 
-              <p className="md3-dialog-path-box mono">{modal.targetDir}</p>
+              <p className="rs-dlg-path-box">{modal.targetDir}</p>
 
               {modal.errorMessage && (
-                <p className="md3-dialog-error">{modal.errorMessage}</p>
+                <p className="rs-dlg-error">{modal.errorMessage}</p>
               )}
             </div>
 
-            <div className="md3-dialog-footer">
+            <div className="rs-dlg-footer">
               <button
                 type="button"
-                className="md3-btn-text"
+                className="rs-dlg-btn-text"
                 disabled={submitting}
                 onClick={onClose}
               >
@@ -761,7 +1075,7 @@ export function ActionModals({
               </button>
               <button
                 type="button"
-                className="md3-btn-filled md3-btn-filled--tertiary"
+                className="rs-dlg-btn-filled rs-dlg-btn-filled--tertiary"
                 disabled={submitting}
                 onClick={() =>
                   onConfirmOverwrite(
@@ -780,21 +1094,26 @@ export function ActionModals({
         {/* 7: Create Archive */}
         {modal.kind === "create_archive" && (
           <form onSubmit={handleArchiveSubmit}>
-            <div className="md3-dialog-header">
-              <h2 className="md3-dialog-title">Создать архив</h2>
+            <div className="rs-dlg-header">
+              <div className="rs-dlg-title-row">
+                <span className="rs-dlg-badge" aria-hidden="true">
+                  <FileArchive size={18} />
+                </span>
+                <h2 className="rs-dlg-title">Создать архив</h2>
+              </div>
               <button
                 type="button"
-                className="md3-dialog-close"
+                className="rs-dlg-close"
                 aria-label="Закрыть"
                 disabled={submitting}
                 onClick={onClose}
               >
-                <CloseIcon size={18} />
+                <X size={18} />
               </button>
             </div>
 
-            <div className="md3-dialog-body">
-              <p className="md3-dialog-text">
+            <div className="rs-dlg-body">
+              <p className="rs-dlg-text">
                 Будет упаковано:{" "}
                 <strong style={{ color: "var(--md-sys-color-on-surface)" }}>
                   {pluralizeRu(
@@ -807,9 +1126,9 @@ export function ActionModals({
               </p>
 
               <div>
-                <span className="md3-dialog-label">Формат архива</span>
+                <span className="rs-dlg-label">Формат архива</span>
                 <div
-                  className="md3-format-row"
+                  className="rs-dlg-format-row"
                   role="radiogroup"
                   aria-label="Формат архива"
                 >
@@ -822,8 +1141,8 @@ export function ActionModals({
                         role="radio"
                         aria-checked={active}
                         disabled={submitting}
-                        className={`md3-format-chip ${
-                          active ? "md3-format-chip--active" : ""
+                        className={`rs-dlg-format-chip ${
+                          active ? "is-active" : ""
                         }`}
                         onClick={() => handleFormatChange(fmt.value)}
                       >
@@ -835,14 +1154,14 @@ export function ActionModals({
               </div>
 
               <div>
-                <label className="md3-dialog-label" htmlFor="md3-archive-name">
+                <label className="rs-dlg-label" htmlFor="rs-archive-name">
                   Имя файла архива
                 </label>
                 <input
-                  id="md3-archive-name"
+                  id="rs-archive-name"
                   ref={inputRef}
                   type="text"
-                  className="md3-dialog-input mono"
+                  className="rs-dlg-input"
                   value={nameInput}
                   disabled={submitting}
                   placeholder="archive.zip"
@@ -854,22 +1173,22 @@ export function ActionModals({
               </div>
 
               {nameInput.trim() && (
-                <p className="md3-dialog-path-box mono">
+                <p className="rs-dlg-path-box">
                   {joinPath(modal.defaultDir, nameInput.trim())}
                 </p>
               )}
 
               {validationError && (
-                <p className="md3-dialog-error" role="alert">
+                <p className="rs-dlg-error" role="alert">
                   {validationError}
                 </p>
               )}
             </div>
 
-            <div className="md3-dialog-footer">
+            <div className="rs-dlg-footer">
               <button
                 type="button"
-                className="md3-btn-text"
+                className="rs-dlg-btn-text"
                 disabled={submitting}
                 onClick={onClose}
               >
@@ -877,7 +1196,7 @@ export function ActionModals({
               </button>
               <button
                 type="submit"
-                className="md3-btn-filled"
+                className="rs-dlg-btn-filled"
                 disabled={submitting}
               >
                 {submitting ? "Упаковка..." : "Создать архив"}
@@ -885,6 +1204,181 @@ export function ActionModals({
             </div>
           </form>
         )}
+      </div>
+    </div>
+  );
+}
+
+export function SortFilterModal({
+  open,
+  sortBy,
+  showHidden,
+  filterQuery,
+  onSortChange,
+  onToggleHidden,
+  onFilterChange,
+  onClose,
+}: SortFilterModalProps) {
+  useEffect(() => {
+    ensureDialogStyles();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="rs-dlg-scrim rs-dlg-scrim--sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Сортировка и фильтр"
+      onClick={onClose}
+    >
+      <div className="rs-sf-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="rs-sf-handle-row" aria-hidden="true">
+          <div className="rs-sf-handle" />
+        </div>
+
+        <div className="rs-dlg-header" style={{ paddingTop: 6 }}>
+          <div className="rs-dlg-title-row">
+            <span className="rs-dlg-badge" aria-hidden="true">
+              <SlidersHorizontal size={18} />
+            </span>
+            <h2 className="rs-dlg-title">Сортировка и фильтр</h2>
+          </div>
+          <button
+            type="button"
+            className="rs-dlg-close"
+            aria-label="Закрыть"
+            onClick={onClose}
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="rs-dlg-body">
+          {/* Quick Name Filter */}
+          <div>
+            <label className="rs-dlg-label" htmlFor="rs-sf-filter-input">
+              Быстрый фильтр
+            </label>
+            <div className="rs-sf-search">
+              <Search size={16} style={{ flexShrink: 0 }} />
+              <input
+                id="rs-sf-filter-input"
+                type="text"
+                value={filterQuery}
+                placeholder="Фильтр по имени в текущей папке..."
+                onChange={(e) => onFilterChange(e.target.value)}
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  className="rs-sf-search-clear"
+                  aria-label="Очистить фильтр"
+                  onClick={() => onFilterChange("")}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Sort Criteria */}
+          <div>
+            <span className="rs-dlg-label">Сортировать по</span>
+            <div
+              className="rs-sf-sort-grid"
+              role="radiogroup"
+              aria-label="Порядок сортировки"
+            >
+              {SORT_OPTIONS.map((opt) => {
+                const active = sortBy === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`rs-sf-sort-btn ${active ? "is-active" : ""}`}
+                    onClick={() => onSortChange(opt.value)}
+                  >
+                    <span className="rs-sf-sort-left">
+                      {renderSortIcon(opt.value)}
+                      <span>{opt.label}</span>
+                    </span>
+                    {active && <Check size={16} strokeWidth={2.5} />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Show Hidden Files Toggle */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showHidden}
+            className="rs-sf-toggle-row"
+            onClick={onToggleHidden}
+          >
+            <span className="rs-sf-toggle-left">
+              {showHidden ? (
+                <Eye
+                  size={18}
+                  style={{ flexShrink: 0, color: "var(--md-sys-color-primary)" }}
+                />
+              ) : (
+                <EyeOff
+                  size={18}
+                  style={{
+                    flexShrink: 0,
+                    color: "var(--md-sys-color-on-surface-variant)",
+                  }}
+                />
+              )}
+              <span>
+                <span className="rs-sf-toggle-title">Скрытые файлы</span>
+                <span className="rs-sf-toggle-sub">
+                  Показывать файлы с точкой (.git, .env)
+                </span>
+              </span>
+            </span>
+            <span
+              className={`rs-sf-switch ${showHidden ? "is-on" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+
+        <div className="rs-dlg-footer">
+          {filterQuery && (
+            <button
+              type="button"
+              className="rs-dlg-btn-text"
+              onClick={() => onFilterChange("")}
+            >
+              Сбросить фильтр
+            </button>
+          )}
+          <button
+            type="button"
+            className="rs-dlg-btn-filled"
+            onClick={onClose}
+          >
+            Готово
+          </button>
+        </div>
       </div>
     </div>
   );

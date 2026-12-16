@@ -7,8 +7,21 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import {
+  Binary,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Eye,
+  FileCode2,
+  Redo2,
+  Save,
+  Search,
+  Undo2,
+  X,
+} from "lucide-react";
 import { read_encoded_text, write_encoded_text } from "../api";
-import { CloseIcon, SearchIcon } from "../components/Icons";
 import type { EncodedTextDocument } from "../types";
 import {
   describeBinaryType,
@@ -1061,132 +1074,66 @@ export function CodeEditorModal({
       <style>{CODE_EDITOR_STYLES}</style>
 
       <div className="md3-code-shell">
-        {/* Top App Bar */}
+        {/* MD3 Top App Bar */}
         <header className="md3-code-header">
-          <div className="md3-code-title-area">
-            <div className="md3-code-title-row">
-              <h2 className="md3-code-title" title={fileName}>
-                {fileName}
-              </h2>
-              {doc && !doc.is_binary && (
-                <span
-                  className={`md3-code-pill ${
-                    isDirty ? "md3-code-pill--dirty" : "md3-code-pill--clean"
-                  }`}
-                >
-                  {isDirty ? "● Изменён" : "✓ Сохранён"}
-                </span>
-              )}
-              {doc && (
-                <span className="md3-code-pill md3-code-pill--syntax">
-                  {doc.is_binary ? "BINARY" : syntaxInfo.label}
-                </span>
-              )}
+          <div className="md3-code-header-start">
+            <div className="md3-code-avatar" aria-hidden="true">
+              <FileCode2 size={20} strokeWidth={2} />
             </div>
-            <div className="md3-code-subtitle mono" title={path}>
-              <span>{path}</span>
-              {doc && (
-                <span className="md3-code-size">
-                  {formatBytes(doc.size)}
-                </span>
-              )}
+            <div className="md3-code-title-area">
+              <div className="md3-code-title-row">
+                <h2 className="md3-code-title" title={fileName}>
+                  {fileName}
+                </h2>
+                {doc && !doc.is_binary && (
+                  <span
+                    className={`md3-code-pill ${
+                      isDirty ? "md3-code-pill--dirty" : "md3-code-pill--clean"
+                    }`}
+                  >
+                    {isDirty ? (
+                      <>
+                        <span className="md3-code-dirty-dot" aria-hidden="true" />
+                        <span>Изменён</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                        <span>Сохранён</span>
+                      </>
+                    )}
+                  </span>
+                )}
+                {doc && (
+                  <span className="md3-code-pill md3-code-pill--syntax md3-code-mono">
+                    {doc.is_binary ? "BIN" : syntaxInfo.label}
+                  </span>
+                )}
+              </div>
+              <div className="md3-code-subtitle md3-code-mono" title={path}>
+                <span className="md3-code-path">{path}</span>
+                {doc && (
+                  <span className="md3-code-size">
+                    {formatBytes(doc.size)}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="md3-code-controls">
-            {doc && !doc.is_binary && (
-              <>
-                <select
-                  className="md3-code-select mono"
-                  aria-label="Кодировка файла"
-                  value={encoding}
-                  disabled={loading || saving}
-                  onChange={(e) => handleEncodingChange(e.target.value)}
-                >
-                  {SUPPORTED_ENCODINGS.map((enc) => (
-                    <option key={enc.value} value={enc.value}>
-                      {enc.label}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  className="md3-code-tonal-btn mono"
-                  title="Переключить перенос строк (LF / CRLF)"
-                  disabled={loading || saving}
-                  onClick={() =>
-                    setLineEnding((prev) => (prev === "LF" ? "CRLF" : "LF"))
-                  }
-                >
-                  {lineEnding}
-                </button>
-
-                <div className="md3-code-btn-group" role="group" aria-label="История правок">
-                  <button
-                    type="button"
-                    className="md3-code-icon-btn"
-                    title="Отменить (Ctrl+Z)"
-                    aria-label="Отменить"
-                    disabled={!canUndo || saving}
-                    onClick={handleUndo}
-                  >
-                    <UndoSvg />
-                  </button>
-                  <button
-                    type="button"
-                    className="md3-code-icon-btn"
-                    title="Повторить (Ctrl+Y)"
-                    aria-label="Повторить"
-                    disabled={!canRedo || saving}
-                    onClick={handleRedo}
-                  >
-                    <RedoSvg />
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  className={`md3-code-tonal-btn ${findOpen ? "is-active" : ""}`}
-                  title="Найти и заменить (Ctrl+F)"
-                  onClick={toggleFindBar}
-                >
-                  <SearchIcon size={14} />
-                  <span>Поиск</span>
-                </button>
-
-                <button
-                  type="button"
-                  className={`md3-code-tonal-btn ${previewMode ? "is-active" : ""}`}
-                  title="Переключить режим подсветки синтаксиса (только чтение)"
-                  onClick={() => setPreviewMode((prev) => !prev)}
-                >
-                  {previewMode ? "Редактор" : "Подсветка"}
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              className="md3-code-outlined-btn mono"
-              title="Открыть файл в HEX-редакторе"
-              disabled={saving}
-              onClick={() => onSwitchToHex(path)}
-            >
-              HEX
-            </button>
-
+          <div className="md3-code-header-actions">
             {doc && !doc.is_binary && (
               <button
                 type="button"
                 className="md3-code-filled-btn"
                 disabled={saving || loading || !isDirty}
                 onClick={() => void triggerSave()}
+                title="Сохранить (Ctrl+S)"
               >
-                {saving ? "Сохранение…" : "Сохранить"}
+                <Save size={16} strokeWidth={2} />
+                <span>{saving ? "Сохр…" : "Сохранить"}</span>
               </button>
             )}
-
             <button
               type="button"
               className="md3-code-icon-btn"
@@ -1195,10 +1142,105 @@ export function CodeEditorModal({
               disabled={saving}
               onClick={requestClose}
             >
-              <CloseIcon size={18} />
+              <X size={20} strokeWidth={2} />
             </button>
           </div>
         </header>
+
+        {/* Compact Responsive Editor Toolbar (wraps cleanly on 390px without clipping) */}
+        <section className="md3-code-toolbar" aria-label="Панель инструментов редактора">
+          {doc && !doc.is_binary && (
+            <>
+              <select
+                className="md3-code-select md3-code-mono"
+                aria-label="Кодировка файла"
+                value={encoding}
+                disabled={loading || saving}
+                onChange={(e) => handleEncodingChange(e.target.value)}
+              >
+                {SUPPORTED_ENCODINGS.map((enc) => (
+                  <option key={enc.value} value={enc.value}>
+                    {enc.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                className="md3-code-tonal-btn md3-code-mono"
+                title="Переключить перенос строк (LF / CRLF)"
+                disabled={loading || saving}
+                onClick={() =>
+                  setLineEnding((prev) => (prev === "LF" ? "CRLF" : "LF"))
+                }
+              >
+                {lineEnding}
+              </button>
+
+              <div
+                className="md3-code-btn-group"
+                role="group"
+                aria-label="История правок"
+              >
+                <button
+                  type="button"
+                  className="md3-code-group-icon-btn"
+                  title="Отменить (Ctrl+Z)"
+                  aria-label="Отменить"
+                  disabled={!canUndo || saving}
+                  onClick={handleUndo}
+                >
+                  <Undo2 size={16} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  className="md3-code-group-icon-btn"
+                  title="Повторить (Ctrl+Y)"
+                  aria-label="Повторить"
+                  disabled={!canRedo || saving}
+                  onClick={handleRedo}
+                >
+                  <Redo2 size={16} strokeWidth={2} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className={`md3-code-tonal-btn ${findOpen ? "is-active" : ""}`}
+                title="Найти и заменить (Ctrl+F)"
+                onClick={toggleFindBar}
+              >
+                <Search size={15} strokeWidth={2} />
+                <span>Поиск</span>
+              </button>
+
+              <button
+                type="button"
+                className={`md3-code-tonal-btn ${previewMode ? "is-active" : ""}`}
+                title="Переключить режим подсветки синтаксиса (только чтение)"
+                onClick={() => setPreviewMode((prev) => !prev)}
+              >
+                {previewMode ? (
+                  <Code2 size={15} strokeWidth={2} />
+                ) : (
+                  <Eye size={15} strokeWidth={2} />
+                )}
+                <span>{previewMode ? "Код" : "Подсветка"}</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="md3-code-outlined-btn md3-code-mono"
+            title="Открыть файл в HEX-редакторе"
+            disabled={saving}
+            onClick={() => onSwitchToHex(path)}
+          >
+            <Binary size={15} strokeWidth={2} />
+            <span>HEX</span>
+          </button>
+        </section>
 
         {/* Collapsible Find & Replace Bar */}
         {findOpen && doc && !doc.is_binary && (
@@ -1208,7 +1250,7 @@ export function CodeEditorModal({
                 <input
                   ref={findInputRef}
                   type="text"
-                  className="md3-code-input mono"
+                  className="md3-code-input md3-code-mono"
                   placeholder="Найти…"
                   value={findQuery}
                   onChange={(e) => {
@@ -1226,7 +1268,7 @@ export function CodeEditorModal({
                 />
                 <button
                   type="button"
-                  className={`md3-code-chip ${useRegex ? "is-active" : ""}`}
+                  className={`md3-code-chip md3-code-mono ${useRegex ? "is-active" : ""}`}
                   title="Регулярное выражение (Regex)"
                   onClick={() => setUseRegex((v) => !v)}
                 >
@@ -1244,7 +1286,7 @@ export function CodeEditorModal({
 
               <div className="md3-code-find-nav">
                 <span
-                  className={`md3-code-match-count mono ${
+                  className={`md3-code-match-count md3-code-mono ${
                     regexError ? "is-error" : ""
                   }`}
                   title={regexError ?? undefined}
@@ -1253,29 +1295,29 @@ export function CodeEditorModal({
                     ? "Ошибка Regex"
                     : findQuery
                       ? matches.length > 0
-                        ? `${activeMatchIndex + 1} / ${matches.length}`
+                        ? `${activeMatchIndex + 1}/${matches.length}`
                         : "0 совп."
                       : "—"}
                 </span>
                 <button
                   type="button"
-                  className="md3-code-icon-btn"
+                  className="md3-code-icon-btn md3-code-icon-btn--sm"
                   title="Предыдущее совпадение"
                   aria-label="Предыдущее совпадение"
                   disabled={matches.length === 0}
                   onClick={() => scrollToMatch(activeMatchIndex - 1)}
                 >
-                  ↑
+                  <ChevronUp size={18} strokeWidth={2} />
                 </button>
                 <button
                   type="button"
-                  className="md3-code-icon-btn"
+                  className="md3-code-icon-btn md3-code-icon-btn--sm"
                   title="Следующее совпадение"
                   aria-label="Следующее совпадение"
                   disabled={matches.length === 0}
                   onClick={() => scrollToMatch(activeMatchIndex + 1)}
                 >
-                  ↓
+                  <ChevronDown size={18} strokeWidth={2} />
                 </button>
               </div>
             </div>
@@ -1284,7 +1326,7 @@ export function CodeEditorModal({
               <div className="md3-code-find-field">
                 <input
                   type="text"
-                  className="md3-code-input mono"
+                  className="md3-code-input md3-code-mono"
                   placeholder="Заменить на…"
                   value={replaceQuery}
                   onChange={(e) => setReplaceQuery(e.target.value)}
@@ -1305,15 +1347,15 @@ export function CodeEditorModal({
                   disabled={matches.length === 0 || saving}
                   onClick={handleReplaceAll}
                 >
-                  Заменить все
+                  Все
                 </button>
                 <button
                   type="button"
-                  className="md3-code-icon-btn"
+                  className="md3-code-icon-btn md3-code-icon-btn--sm"
                   aria-label="Скрыть панель поиска"
                   onClick={() => setFindOpen(false)}
                 >
-                  <CloseIcon size={15} />
+                  <X size={16} strokeWidth={2} />
                 </button>
               </div>
             </div>
@@ -1441,7 +1483,8 @@ export function CodeEditorModal({
                   className="md3-code-outlined-btn"
                   onClick={() => onSwitchToHex(path)}
                 >
-                  Открыть в HEX-редакторе
+                  <Binary size={15} strokeWidth={2} />
+                  <span>Открыть в HEX</span>
                 </button>
               </div>
             </div>
@@ -1451,16 +1494,19 @@ export function CodeEditorModal({
           {!loading && !loadError && doc && doc.is_binary && (
             <div className="md3-code-binary-wrap">
               <div className="md3-code-binary-card">
-                <div className="md3-code-binary-badge">Бинарный файл</div>
+                <div className="md3-code-binary-badge">
+                  <Binary size={14} strokeWidth={2} />
+                  <span>Бинарный файл</span>
+                </div>
                 <h3 className="md3-code-binary-heading">
                   Текстовое редактирование недоступно для «{doc.name}»
                 </h3>
                 <p className="md3-code-binary-desc">
                   Обнаружены бинарные данные ({describeBinaryType(doc.name)},{" "}
                   {formatBytes(doc.size)}). Для безопасного просмотра и побайтового
-                  патчинга откройте файл в встроенном HEX-редакторе.
+                  патчинга откройте файл во встроенном HEX-редакторе.
                 </p>
-                <div className="md3-code-binary-meta mono">
+                <div className="md3-code-binary-meta md3-code-mono">
                   <div>
                     <span>Путь:</span> <strong>{doc.path}</strong>
                   </div>
@@ -1475,7 +1521,8 @@ export function CodeEditorModal({
                     className="md3-code-filled-btn"
                     onClick={() => onSwitchToHex(path)}
                   >
-                    Открыть в HEX-редакторе
+                    <Binary size={16} strokeWidth={2} />
+                    <span>Открыть в HEX-редакторе</span>
                   </button>
                   <button
                     type="button"
@@ -1494,7 +1541,7 @@ export function CodeEditorModal({
             <div className="md3-code-editor-surface">
               <div
                 ref={gutterRef}
-                className="md3-code-gutter mono"
+                className="md3-code-gutter md3-code-mono"
                 aria-hidden="true"
               >
                 {lines.map((_, idx) => (
@@ -1510,7 +1557,7 @@ export function CodeEditorModal({
               </div>
               <textarea
                 ref={textareaRef}
-                className="md3-code-textarea mono"
+                className="md3-code-textarea md3-code-mono"
                 value={content}
                 onChange={(e) => {
                   pushHistoryValue(e.target.value, true);
@@ -1534,17 +1581,17 @@ export function CodeEditorModal({
 
           {/* Read-Only Syntax-Highlighted Preview */}
           {!loading && !loadError && doc && !doc.is_binary && previewMode && (
-            <div className="md3-code-preview-surface mono">
+            <div className="md3-code-preview-surface md3-code-mono">
               <div className="md3-code-preview-banner">
                 <span>
-                  Режим подсветки синтаксиса ({syntaxInfo.label}) — только чтение
+                  Подсветка ({syntaxInfo.label}) — только чтение
                 </span>
                 <button
                   type="button"
                   className="md3-code-chip is-active"
                   onClick={() => setPreviewMode(false)}
                 >
-                  Вернуться к редактированию
+                  Редактировать
                 </button>
               </div>
               <div ref={previewScrollRef} className="md3-code-preview-scroll">
@@ -1573,13 +1620,15 @@ export function CodeEditorModal({
 
         {/* Bottom Status Bar */}
         {doc && !doc.is_binary && (
-          <footer className="md3-code-statusbar mono">
+          <footer className="md3-code-statusbar md3-code-mono">
             <div className="md3-code-status-group">
               <span>
                 Стр {cursorPos.line}, Кол {cursorPos.col}
               </span>
               <span>Строк: {lines.length.toLocaleString("ru-RU")}</span>
-              <span>Символов: {content.length.toLocaleString("ru-RU")}</span>
+              <span className="md3-code-hide-xs">
+                Симв.: {content.length.toLocaleString("ru-RU")}
+              </span>
             </div>
             <div className="md3-code-status-group">
               <span>{encoding.toUpperCase()}</span>
@@ -1593,34 +1642,6 @@ export function CodeEditorModal({
   );
 }
 
-function UndoSvg() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M9 7H4v5M4 12a8 8 0 1 1 2.3 5.7"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function RedoSvg() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M15 7h5v5M20 12a8 8 0 1 0-2.3 5.7"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 const CODE_EDITOR_STYLES = `
 .md3-code-overlay {
   position: fixed;
@@ -1631,33 +1652,62 @@ const CODE_EDITOR_STYLES = `
   align-items: stretch;
   justify-content: center;
   padding: 0;
+  font-family: var(--font-sans);
+}
+
+.md3-code-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .md3-code-shell {
   width: 100%;
+  max-width: 100vw;
   height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
   overflow: hidden;
 }
 
 .md3-code-header {
   flex-shrink: 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
-  background: var(--md-sys-color-surface-container-high);
+  gap: 10px;
+  min-height: 58px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-code-header-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.md3-code-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .md3-code-title-area {
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1666,14 +1716,14 @@ const CODE_EDITOR_STYLES = `
 .md3-code-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .md3-code-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1683,16 +1733,17 @@ const CODE_EDITOR_STYLES = `
 .md3-code-subtitle {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
   overflow: hidden;
 }
 
-.md3-code-subtitle > span:first-child {
+.md3-code-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .md3-code-size {
@@ -1702,11 +1753,21 @@ const CODE_EDITOR_STYLES = `
 
 .md3-code-pill {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   font-weight: 700;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--md-sys-shape-corner-full);
   letter-spacing: 0.02em;
+}
+
+.md3-code-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .md3-code-pill--clean {
@@ -1724,30 +1785,71 @@ const CODE_EDITOR_STYLES = `
   color: var(--md-sys-color-on-primary-container);
 }
 
-.md3-code-controls {
+.md3-code-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Compact Wrapping Toolbar */
+.md3-code-toolbar {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container-low);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .md3-code-btn-group {
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-sm);
+  border-radius: var(--md-sys-shape-corner-full);
   overflow: hidden;
   background: var(--md-sys-color-surface-container);
 }
 
-.md3-code-select {
-  height: 32px;
+.md3-code-group-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 34px;
   padding: 0 8px;
-  border-radius: var(--md-sys-shape-corner-sm);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.md3-code-group-icon-btn + .md3-code-group-icon-btn {
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-code-group-icon-btn:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.md3-code-group-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.md3-code-select {
+  height: 36px;
+  max-width: 100%;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface);
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -1759,13 +1861,16 @@ const CODE_EDITOR_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 32px;
+  min-height: 36px;
   padding: 0 12px;
   border-radius: var(--md-sys-shape-corner-full);
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: filter 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -1800,15 +1905,21 @@ const CODE_EDITOR_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
   border: none;
-  border-radius: var(--md-sys-shape-corner-sm);
+  border-radius: var(--md-sys-shape-corner-full);
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
-  font-size: 14px;
-  font-weight: 700;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.md3-code-icon-btn--sm {
+  min-width: 36px;
+  min-height: 36px;
 }
 
 .md3-code-icon-btn:hover:not(:disabled) {
@@ -1820,7 +1931,7 @@ const CODE_EDITOR_STYLES = `
 .md3-code-outlined-btn:hover:not(:disabled),
 .md3-code-filled-btn:hover:not(:disabled),
 .md3-code-danger-btn:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
 }
 
 .md3-code-tonal-btn:disabled,
@@ -1847,11 +1958,13 @@ const CODE_EDITOR_STYLES = `
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .md3-code-find-field {
-  flex: 1 1 220px;
+  flex: 1 1 180px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1859,10 +1972,10 @@ const CODE_EDITOR_STYLES = `
 
 .md3-code-input {
   flex: 1 1 0;
-  min-width: 120px;
-  height: 32px;
+  min-width: 0;
+  height: 36px;
   padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-sm);
+  border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
@@ -1875,15 +1988,16 @@ const CODE_EDITOR_STYLES = `
 }
 
 .md3-code-chip {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--md-sys-shape-corner-sm);
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface-variant);
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .md3-code-chip.is-active {
@@ -1896,13 +2010,14 @@ const CODE_EDITOR_STYLES = `
 .md3-code-find-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .md3-code-match-count {
-  min-width: 68px;
+  min-width: 52px;
   text-align: center;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
@@ -1944,6 +2059,7 @@ const CODE_EDITOR_STYLES = `
 .md3-code-body {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface-container-lowest);
@@ -1986,18 +2102,18 @@ const CODE_EDITOR_STYLES = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 16px;
   overflow-y: auto;
 }
 
 .md3-code-binary-card {
   width: 100%;
   max-width: 520px;
-  padding: 24px;
+  padding: 20px;
   border-radius: var(--md-sys-shape-corner-xl);
-  background: var(--md-sys-color-surface-container-high);
+  background: var(--md-sys-color-surface-container);
   border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-2);
+  box-shadow: var(--md-sys-elevation-1);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2005,6 +2121,9 @@ const CODE_EDITOR_STYLES = `
 
 .md3-code-binary-badge {
   align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 4px 10px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-tertiary-container);
@@ -2015,7 +2134,7 @@ const CODE_EDITOR_STYLES = `
 
 .md3-code-binary-heading {
   margin: 0;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--md-sys-color-on-surface);
   word-break: break-word;
@@ -2056,18 +2175,19 @@ const CODE_EDITOR_STYLES = `
 .md3-code-editor-surface {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   overflow: hidden;
 }
 
 .md3-code-gutter {
   flex-shrink: 0;
-  min-width: 50px;
-  padding: 12px 10px 12px 8px;
+  min-width: 44px;
+  padding: 12px 8px 12px 6px;
   background: var(--md-sys-color-surface-container-low);
   border-right: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 20px;
   text-align: right;
   user-select: none;
@@ -2089,7 +2209,7 @@ const CODE_EDITOR_STYLES = `
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-  padding: 12px 14px;
+  padding: 12px 12px;
   margin: 0;
   border: none;
   outline: none;
@@ -2107,6 +2227,7 @@ const CODE_EDITOR_STYLES = `
 .md3-code-preview-surface {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -2114,11 +2235,13 @@ const CODE_EDITOR_STYLES = `
 .md3-code-preview-banner {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 14px;
-  font-size: 11.5px;
+  gap: 8px;
+  padding: 6px 12px;
+  font-family: var(--font-sans);
+  font-size: 12px;
   background: var(--md-sys-color-surface-container-low);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
@@ -2139,8 +2262,8 @@ const CODE_EDITOR_STYLES = `
 }
 
 .md3-code-preview-ln {
-  width: 50px;
-  padding: 0 10px 0 8px;
+  width: 44px;
+  padding: 0 8px 0 6px;
   text-align: right;
   vertical-align: top;
   user-select: none;
@@ -2151,11 +2274,12 @@ const CODE_EDITOR_STYLES = `
 }
 
 .md3-code-preview-code {
-  padding: 0 14px;
+  padding: 0 12px;
   white-space: pre;
   color: var(--md-sys-color-on-surface);
 }
 
+/* Theme-safe MD3 syntax tokens (works in both Light & Dark Material You themes) */
 .md3-code-tok--keyword {
   color: var(--md-sys-color-primary);
   font-weight: 600;
@@ -2186,24 +2310,16 @@ const CODE_EDITOR_STYLES = `
 }
 
 .md3-code-tok--string {
-  color: #7fdaa3;
-}
-
-[data-theme="light"] .md3-code-tok--string {
-  color: #0a6c43;
+  color: var(--md-ext-color-success);
 }
 
 .md3-code-tok--number {
-  color: #f7bc48;
-}
-
-[data-theme="light"] .md3-code-tok--number {
-  color: #8f5600;
+  color: var(--md-ext-color-warning);
 }
 
 .md3-code-tok--comment {
   color: var(--md-sys-color-on-surface-variant);
-  opacity: 0.65;
+  opacity: 0.7;
   font-style: italic;
 }
 
@@ -2226,18 +2342,78 @@ const CODE_EDITOR_STYLES = `
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
-  padding: 6px 14px;
+  gap: 6px 12px;
+  padding: 7px 12px;
   background: var(--md-sys-color-surface-container);
   border-top: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .md3-code-status-group {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
+}
+
+@media (max-width: 680px) {
+  .md3-code-header {
+    padding: 6px 8px 6px 12px;
+    gap: 6px;
+  }
+
+  .md3-code-avatar {
+    width: 34px;
+    height: 34px;
+  }
+
+  .md3-code-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .md3-code-toolbar {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .md3-code-select {
+    height: 38px;
+    font-size: 11.5px;
+    padding: 0 8px;
+  }
+
+  .md3-code-tonal-btn,
+  .md3-code-outlined-btn,
+  .md3-code-filled-btn,
+  .md3-code-danger-btn {
+    min-height: 38px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .md3-code-group-icon-btn {
+    min-width: 38px;
+    min-height: 36px;
+  }
+
+  .md3-code-input {
+    height: 40px;
+  }
+
+  .md3-code-chip {
+    min-height: 38px;
+  }
+}
+
+@media (max-width: 440px) {
+  .md3-code-hide-xs {
+    display: none;
+  }
+
+  .md3-code-pill--clean {
+    display: none;
+  }
 }
 `;
 

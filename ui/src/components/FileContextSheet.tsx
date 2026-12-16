@@ -1,7 +1,29 @@
 import { useEffect, type ReactNode } from "react";
+import {
+  ArchiveRestore,
+  Binary,
+  ChevronRight,
+  Copy,
+  Database,
+  File,
+  FileArchive,
+  FileCode2,
+  FileDiff,
+  Folder,
+  FolderArchive,
+  FolderDown,
+  FolderInput,
+  FolderOpen,
+  Image,
+  ListOrdered,
+  Package,
+  Pencil,
+  Shield,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { FileEntry } from "../types";
 import { formatBytes, formatDate, getPathBasename } from "../utils/format";
-import { CloseIcon, CopyIcon, MoveIcon, RenameIcon, TrashIcon } from "./Icons";
 
 export type FileContextAction =
   | "open"
@@ -29,10 +51,10 @@ export interface FileContextSheetProps {
   onAction: (action: FileContextAction, entry: FileEntry) => void;
 }
 
-const MD3_SHEET_STYLE_ID = "md3-context-sheet-styles";
+const RS_CTX_STYLE_ID = "rs-context-sheet-styles";
 
-const MD3_SHEET_CSS = `
-.md3-sheet-scrim {
+const RS_CTX_CSS = `
+.rs-ctx-scrim {
   position: fixed;
   inset: 0;
   z-index: 60;
@@ -41,18 +63,18 @@ const MD3_SHEET_CSS = `
   justify-content: center;
   background: color-mix(in srgb, var(--md-sys-color-scrim) 52%, transparent);
   backdrop-filter: blur(2px);
-  animation: md3-sheet-fade 0.16s ease-out;
+  animation: rs-ctx-fade 0.16s ease-out;
 }
-@keyframes md3-sheet-fade {
+@keyframes rs-ctx-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@keyframes md3-sheet-up {
-  from { transform: translateY(24px); opacity: 0.9; }
+@keyframes rs-ctx-slide-up {
+  from { transform: translateY(22px); opacity: 0.92; }
   to { transform: translateY(0); opacity: 1; }
 }
-.md3-sheet-surface {
-  width: min(560px, 100%);
+.rs-ctx-sheet {
+  width: min(520px, 100%);
   max-height: 86dvh;
   display: flex;
   flex-direction: column;
@@ -60,69 +82,84 @@ const MD3_SHEET_CSS = `
   color: var(--md-sys-color-on-surface);
   border-top-left-radius: var(--md-sys-shape-corner-xl);
   border-top-right-radius: var(--md-sys-shape-corner-xl);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-bottom: none;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
   box-shadow: var(--md-sys-elevation-3);
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   overflow: hidden;
-  animation: md3-sheet-up 0.18s cubic-bezier(0.2, 0, 0, 1);
+  animation: rs-ctx-slide-up 0.18s cubic-bezier(0.2, 0, 0, 1);
 }
-.md3-sheet-handle-row {
+.rs-ctx-handle-row {
   display: flex;
   justify-content: center;
   padding: 10px 0 4px;
   flex-shrink: 0;
 }
-.md3-sheet-handle {
+.rs-ctx-handle {
   width: 36px;
   height: 4px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-outline);
   opacity: 0.45;
 }
-.md3-sheet-header {
+.rs-ctx-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   gap: 10px;
-  padding: 8px 16px 12px;
+  padding: 6px 14px 12px;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   flex-shrink: 0;
 }
-.md3-sheet-title-wrap {
+.rs-ctx-head-icon {
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.rs-ctx-head-icon--folder {
+  background: color-mix(in srgb, var(--rs-folder) 18%, transparent);
+  color: var(--rs-folder);
+}
+.rs-ctx-head-icon--apk {
+  background: color-mix(in srgb, var(--rs-apk) 18%, transparent);
+  color: var(--rs-apk);
+}
+.rs-ctx-head-icon--archive {
+  background: color-mix(in srgb, var(--rs-archive) 18%, transparent);
+  color: var(--rs-archive);
+}
+.rs-ctx-title-wrap {
   min-width: 0;
   flex: 1 1 auto;
 }
-.md3-sheet-filename {
+.rs-ctx-filename {
   margin: 0;
-  font-size: 16px;
+  font-family: var(--font-sans);
+  font-size: 15px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--md-sys-color-on-surface);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.md3-sheet-meta {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.md3-sheet-path {
-  margin-top: 4px;
+.rs-ctx-meta {
+  margin-top: 2px;
+  font-family: var(--font-mono);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--md-sys-color-on-surface-variant);
-  opacity: 0.85;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.md3-sheet-close {
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
+.rs-ctx-close {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
   border: none;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-high);
@@ -132,124 +169,152 @@ const MD3_SHEET_CSS = `
   justify-content: center;
   cursor: pointer;
 }
-.md3-sheet-close:hover {
+.rs-ctx-close:hover {
   background: var(--md-sys-color-surface-container-highest);
   color: var(--md-sys-color-on-surface);
 }
-.md3-sheet-body {
+.rs-ctx-body {
   overflow-y: auto;
-  padding: 12px 14px 6px;
+  overflow-x: hidden;
+  padding: 12px 14px 4px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
-.md3-sheet-section-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--md-sys-color-on-surface-variant);
-  padding: 0 4px 6px;
-}
-.md3-sheet-featured-grid {
+.rs-ctx-quick-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.md3-sheet-featured-btn {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  padding: 10px 14px;
-  border-radius: var(--md-sys-shape-corner-lg);
-  border: 1px solid transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: filter 0.14s ease, transform 0.1s ease;
-}
-.md3-sheet-featured-btn:hover:not(:disabled) {
-  filter: brightness(1.04);
-}
-.md3-sheet-featured-btn:active:not(:disabled) {
-  transform: scale(0.99);
-}
-.md3-sheet-featured-btn--primary {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-}
-.md3-sheet-featured-btn--tertiary {
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-}
-.md3-sheet-featured-btn--secondary {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-.md3-sheet-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 6px;
-}
-.md3-sheet-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 48px;
-  padding: 8px 12px;
+.rs-ctx-tile {
+  min-width: 0;
+  min-height: 54px;
+  padding: 10px 12px;
   border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
-.md3-sheet-item:hover:not(:disabled) {
+.rs-ctx-tile:hover:not(:disabled) {
   background: var(--md-sys-color-surface-container-high);
-  border-color: var(--md-sys-color-outline);
 }
-.md3-sheet-item:disabled {
-  opacity: 0.4;
+.rs-ctx-tile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.rs-ctx-tile:disabled {
+  opacity: 0.38;
   cursor: default;
 }
-.md3-sheet-item--danger {
-  background: color-mix(in srgb, var(--md-sys-color-error-container) 60%, var(--md-sys-color-surface-container));
-  border-color: color-mix(in srgb, var(--md-sys-color-error) 35%, transparent);
+.rs-ctx-tile--primary {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  border-color: transparent;
+}
+.rs-ctx-tile--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary-container) 8%, var(--md-sys-color-primary-container));
+}
+.rs-ctx-tile--danger {
+  background: color-mix(in srgb, var(--md-sys-color-error-container) 72%, var(--md-sys-color-surface-container));
   color: var(--md-sys-color-on-error-container);
+  border-color: color-mix(in srgb, var(--md-sys-color-error) 28%, transparent);
 }
-.md3-sheet-item--danger:hover:not(:disabled) {
+.rs-ctx-tile--danger:hover:not(:disabled) {
   background: var(--md-sys-color-error-container);
-  border-color: var(--md-sys-color-error);
 }
-.md3-sheet-item-text {
+.rs-ctx-tile-text {
+  min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  min-width: 0;
   gap: 1px;
 }
-.md3-sheet-item-title {
-  font-size: 13.5px;
+.rs-ctx-tile-title {
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.md3-sheet-item-sub {
-  font-size: 11.5px;
+.rs-ctx-tile-sub {
+  font-size: 11px;
   opacity: 0.78;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rs-ctx-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-surface-container);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  overflow: hidden;
+}
+.rs-ctx-row {
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.rs-ctx-row:last-child {
+  border-bottom: none;
+}
+.rs-ctx-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 7%, transparent);
+}
+.rs-ctx-row:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.rs-ctx-row--accent {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 34%, transparent);
+}
+.rs-ctx-row--accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 50%, transparent);
+}
+.rs-ctx-row-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-primary);
+  display: grid;
+  place-items: center;
+}
+.rs-ctx-row--accent .rs-ctx-row-icon {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+.rs-ctx-row-chevron {
+  flex-shrink: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.65;
+}
 `;
 
 function ensureSheetStyles() {
   if (typeof document === "undefined") return;
-  if (document.getElementById(MD3_SHEET_STYLE_ID)) return;
+  if (document.getElementById(RS_CTX_STYLE_ID)) return;
   const style = document.createElement("style");
-  style.id = MD3_SHEET_STYLE_ID;
-  style.textContent = MD3_SHEET_CSS;
+  style.id = RS_CTX_STYLE_ID;
+  style.textContent = RS_CTX_CSS;
   document.head.appendChild(style);
 }
 
@@ -261,12 +326,12 @@ function getExt(entry: FileEntry): string {
   return idx > 0 ? entry.name.slice(idx + 1).toLowerCase() : "";
 }
 
-interface ActionSpec {
+interface ListActionSpec {
   action: FileContextAction;
   title: string;
   subtitle?: string;
   icon: ReactNode;
-  tone?: "primary" | "secondary" | "tertiary" | "danger";
+  accent?: boolean;
   disabled?: boolean;
 }
 
@@ -355,413 +420,276 @@ export function FileContextSheet({
     onClose();
   };
 
-  const featured: ActionSpec[] = [];
+  // Rich list actions below the 2x2 quick action tiles
+  const listActions: ListActionSpec[] = [];
 
   if (entry.is_dir) {
-    featured.push({
+    listActions.push({
       action: "open",
       title: "Открыть папку",
       subtitle: "Перейти в каталог",
-      tone: "primary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d="M3.5 6.5A2.5 2.5 0 0 1 6 4h3.9a2 2 0 0 1 1.48.65l1.37 1.5c.38.42.92.65 1.48.65H18a2.5 2.5 0 0 1 2.5 2.5v8.2A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-11Z"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-          />
-        </svg>
-      ),
+      icon: <FolderOpen size={17} />,
+      accent: true,
     });
   } else if (isApk || isSplitBundle) {
-    featured.push({
+    listActions.push({
       action: "apk_studio",
       title: "APK Студия",
       subtitle: "AXML, ARSC, DEX/Smali, подпись и клон",
-      tone: "primary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d="M7.5 10.5h9a1.5 1.5 0 0 1 1.5 1.5v5.5a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V12a1.5 1.5 0 0 1 1.5-1.5Z"
-            stroke="currentColor"
-            strokeWidth="1.8"
-          />
-          <path
-            d="M7.5 10.5a4.5 4.5 0 0 1 9 0M9.2 6.6 7.8 4.4M14.8 6.6l1.4-2.2"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-        </svg>
-      ),
+      icon: <Package size={17} />,
+      accent: true,
     });
-    featured.push({
+    listActions.push({
       action: "browse_archive",
       title: "Открыть как архив",
-      subtitle: "Обзор содержимого пакета",
-      tone: "tertiary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M12 4v16M10 8h2M12 11h2M10 14h2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      ),
+      subtitle: "Просмотр содержимого пакета",
+      icon: <FolderArchive size={17} />,
     });
   } else if (isArchive) {
-    featured.push({
+    listActions.push({
       action: "browse_archive",
-      title: "Просмотр архива",
-      subtitle: "Открыть виртуальную файловую систему",
-      tone: "primary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M12 4v16M10 8h2M12 11h2M10 14h2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
-      ),
-    });
-    featured.push({
-      action: "extract_here",
-      title: "Распаковать сюда",
-      subtitle: "Извлечь в текущую папку",
-      tone: "secondary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 4v11m0 0-4-4m4 4 4-4M4.5 18.5h15" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
+      title: "Открыть как архив",
+      subtitle: "Виртуальная файловая система",
+      icon: <FolderArchive size={17} />,
+      accent: true,
     });
   } else if (isSqlite) {
-    featured.push({
+    listActions.push({
       action: "sqlite_viewer",
       title: "База SQLite",
-      subtitle: "Таблицы, SQL-схемы и строки",
-      tone: "primary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <ellipse cx="12" cy="6.5" rx="7" ry="2.8" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M5 6.5v11c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-11M5 12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8" stroke="currentColor" strokeWidth="1.7" />
-        </svg>
-      ),
+      subtitle: "Таблицы, схемы и данные",
+      icon: <Database size={17} />,
+      accent: true,
     });
   } else if (isMediaOrFont) {
-    featured.push({
+    listActions.push({
       action: "media_viewer",
       title: "Медиа / Шрифт",
       subtitle: "Просмотр изображения, аудио, видео или шрифта",
-      tone: "primary",
-      icon: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="4.5" width="16" height="15" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
-          <circle cx="9.2" cy="9.4" r="1.4" fill="currentColor" />
-          <path d="m5.5 17 4.2-4.2 3.1 3 2.4-2.3 3.3 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
+      icon: <Image size={17} />,
+      accent: true,
     });
   }
 
-  const toolsActions: ActionSpec[] = [];
-
   if (isArchive) {
-    if (isApk || isSplitBundle) {
-      toolsActions.push({
-        action: "extract_here",
-        title: "Распаковать сюда",
-        subtitle: "В текущую папку",
-        icon: (
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 4v11m0 0-4-4m4 4 4-4M4.5 18.5h15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        ),
-      });
-    }
-    toolsActions.push({
+    listActions.push({
+      action: "extract_here",
+      title: "Распаковать",
+      subtitle: "Извлечь в текущую папку",
+      icon: <FolderDown size={17} />,
+    });
+    listActions.push({
       action: "extract_to_other",
       title: "Распаковать →",
       subtitle: hasOpposite ? `В «${otherName}»` : "Нет целевой панели",
+      icon: <ArchiveRestore size={17} />,
       disabled: !hasOpposite,
-      icon: (
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M5 12h13m0 0-4.5-4.5M18 12l-4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
     });
   }
 
   if (!entry.is_dir) {
-    toolsActions.push({
+    listActions.push({
       action: "code_editor",
       title: "Редактор кода",
       subtitle: "Текст, подсветка, кодировки",
-      icon: (
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M8.5 8.5 4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5M13.5 6.5l-3 11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
+      icon: <FileCode2 size={17} />,
     });
-    toolsActions.push({
+    listActions.push({
       action: "hex_editor",
       title: "HEX-редактор",
       subtitle: "Байтовый просмотр и патчинг",
-      icon: (
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="4" width="16" height="16" rx="2.5" stroke="currentColor" strokeWidth="1.75" />
-          <path d="M8 9.5h3M13.5 9.5H16M8 14.5h2.5M13 14.5h3" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-        </svg>
-      ),
+      icon: <Binary size={17} />,
     });
     if (!isMediaOrFont) {
-      toolsActions.push({
+      listActions.push({
         action: "media_viewer",
         title: "Медиа / Шрифт",
         subtitle: "Открыть просмотрщик",
-        icon: (
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="4" y="5" width="16" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.75" />
-            <path d="m10 9.5 5 2.5-5 2.5v-5Z" fill="currentColor" />
-          </svg>
-        ),
+        icon: <Image size={17} />,
       });
     }
     if (!isSqlite) {
-      toolsActions.push({
+      listActions.push({
         action: "sqlite_viewer",
         title: "База SQLite",
-        subtitle: "Открыть как БД",
-        icon: (
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <ellipse cx="12" cy="6.5" rx="7" ry="2.8" stroke="currentColor" strokeWidth="1.75" />
-            <path d="M5 6.5v11c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-11" stroke="currentColor" strokeWidth="1.75" />
-          </svg>
-        ),
+        subtitle: "Открыть как базу данных",
+        icon: <Database size={17} />,
       });
     }
   }
 
-  toolsActions.push({
-    action: "diff_with_other",
-    title: "Сравнить (Diff)",
-    subtitle: hasOpposite ? `С «${otherName}»` : "Нет целевой панели",
-    disabled: !hasOpposite,
-    icon: (
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="3.5" y="4.5" width="7.5" height="15" rx="1.8" stroke="currentColor" strokeWidth="1.7" />
-        <rect x="13" y="4.5" width="7.5" height="15" rx="1.8" stroke="currentColor" strokeWidth="1.7" />
-      </svg>
-    ),
+  listActions.push({
+    action: "create_archive",
+    title: "Упаковать в архив",
+    subtitle: "ZIP, TAR.GZ, TAR, 7Z",
+    icon: <FileArchive size={17} />,
   });
 
-  toolsActions.push({
+  listActions.push({
+    action: "batch_rename",
+    title: "Пакетное переименование",
+    subtitle: "Шаблон и регулярные выражения",
+    icon: <ListOrdered size={17} />,
+  });
+
+  listActions.push({
     action: "properties",
-    title: "Свойства и хеши / chmod",
-    subtitle: "MD5, SHA-256, права доступа",
-    icon: (
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.75" />
-        <path d="M12 10.5v5M12 7.8v.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-    ),
+    title: "Свойства и chmod",
+    subtitle: "CRC32, MD5, SHA-256 и права доступа",
+    icon: <Shield size={17} />,
   });
 
-  const fileOps: ActionSpec[] = [
-    {
-      action: "copy",
-      title: "Копировать →",
-      subtitle: hasOpposite ? `В «${otherName}»` : "Нет целевой панели",
-      disabled: !hasOpposite,
-      icon: <CopyIcon size={17} />,
-    },
-    {
-      action: "move",
-      title: "Переместить →",
-      subtitle: hasOpposite ? `В «${otherName}»` : "Нет целевой панели",
-      disabled: !hasOpposite,
-      icon: <MoveIcon size={17} />,
-    },
-    {
-      action: "rename",
-      title: "Переименовать",
-      subtitle: "Изменить имя объекта",
-      icon: <RenameIcon size={17} />,
-    },
-    {
-      action: "batch_rename",
-      title: "Пакетное переименование",
-      subtitle: "Шаблон и регулярные выражения",
-      icon: (
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M4 7h10M4 12h7M4 17h10M17 7v10m-2.5-2.5L17 17l2.5-2.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
-    },
-    {
-      action: "create_archive",
-      title: "Упаковать в архив",
-      subtitle: "ZIP, TAR.GZ, TAR, 7Z",
-      icon: (
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="1.75" />
-          <path d="M12 8v8M8 12h8" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-        </svg>
-      ),
-    },
-    {
-      action: "delete",
-      title: "Удалить",
-      subtitle: "Безвозвратное удаление",
-      tone: "danger",
-      icon: <TrashIcon size={17} />,
-    },
-  ];
+  listActions.push({
+    action: "diff_with_other",
+    title: "Сравнить",
+    subtitle: hasOpposite ? `С «${otherName}»` : "Нет целевой панели",
+    icon: <FileDiff size={17} />,
+    disabled: !hasOpposite,
+  });
+
+  const headIconClass = entry.is_dir
+    ? "rs-ctx-head-icon--folder"
+    : isApk || isSplitBundle
+      ? "rs-ctx-head-icon--apk"
+      : isArchive
+        ? "rs-ctx-head-icon--archive"
+        : "";
 
   return (
     <div
-      className="md3-sheet-scrim"
+      className="rs-ctx-scrim"
       role="dialog"
       aria-modal="true"
       aria-label={`Действия для ${entry.name}`}
       onClick={onClose}
     >
       <div
-        className="md3-sheet-surface"
+        data-testid="context-sheet"
+        className="md3-sheet-surface rs-ctx-sheet"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="md3-sheet-handle-row" aria-hidden="true">
-          <div className="md3-sheet-handle" />
+        <div className="rs-ctx-handle-row" aria-hidden="true">
+          <div className="rs-ctx-handle" />
         </div>
 
-        <header className="md3-sheet-header">
-          <div className="md3-sheet-title-wrap">
-            <h2 className="md3-sheet-filename" title={entry.name}>
+        <header className="rs-ctx-header">
+          <span className={`rs-ctx-head-icon ${headIconClass}`} aria-hidden="true">
+            {entry.is_dir ? (
+              <Folder size={20} />
+            ) : isApk || isSplitBundle ? (
+              <Package size={20} />
+            ) : isArchive ? (
+              <FileArchive size={20} />
+            ) : (
+              <File size={20} />
+            )}
+          </span>
+
+          <div className="rs-ctx-title-wrap">
+            <h2 className="rs-ctx-filename" title={entry.name}>
               {entry.name}
             </h2>
-            <div className="md3-sheet-meta mono">
-              <span>{entry.is_dir ? "Папка" : formatBytes(entry.size)}</span>
-              <span>·</span>
-              <span>{entry.permissions || "---------"}</span>
-              <span>·</span>
-              <span>{formatDate(entry.modified_unix)}</span>
-              {entry.is_symlink && <span>· Симлинк</span>}
-            </div>
-            <div className="md3-sheet-path mono" title={entry.path}>
-              {entry.path}
+            <div className="rs-ctx-meta" title={entry.path}>
+              {entry.is_dir ? "Папка" : formatBytes(entry.size)}
+              {entry.permissions ? ` · ${entry.permissions}` : ""} ·{" "}
+              {formatDate(entry.modified_unix)}
             </div>
           </div>
 
           <button
             type="button"
-            className="md3-sheet-close"
+            className="rs-ctx-close"
             aria-label="Закрыть меню"
             onClick={onClose}
           >
-            <CloseIcon size={18} />
+            <X size={18} />
           </button>
         </header>
 
-        <div className="md3-sheet-body">
-          {featured.length > 0 && (
-            <div>
-              <div className="md3-sheet-section-label">Быстрый выбор</div>
-              <div className="md3-sheet-featured-grid">
-                {featured.map((item) => (
-                  <button
-                    key={item.action}
-                    type="button"
-                    className={`md3-sheet-featured-btn md3-sheet-featured-btn--${
-                      item.tone || "primary"
-                    }`}
-                    disabled={item.disabled}
-                    onClick={() => trigger(item.action)}
-                  >
-                    <span style={{ flexShrink: 0, display: "inline-flex" }}>
-                      {item.icon}
-                    </span>
-                    <span className="md3-sheet-item-text">
-                      <span className="md3-sheet-item-title">{item.title}</span>
-                      {item.subtitle && (
-                        <span className="md3-sheet-item-sub">
-                          {item.subtitle}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+        <div className="rs-ctx-body">
+          {/* 2-Column Quick Action Tiles */}
+          <div className="rs-ctx-quick-grid">
+            <button
+              type="button"
+              className="rs-ctx-tile rs-ctx-tile--primary"
+              disabled={!hasOpposite}
+              onClick={() => trigger("copy")}
+            >
+              <Copy size={18} style={{ flexShrink: 0 }} />
+              <span className="rs-ctx-tile-text">
+                <span className="rs-ctx-tile-title">Копировать →</span>
+                <span className="rs-ctx-tile-sub">
+                  {hasOpposite ? `В «${otherName}»` : "Нет цели"}
+                </span>
+              </span>
+            </button>
 
-          <div>
-            <div className="md3-sheet-section-label">
-              Просмотр и инструменты
-            </div>
-            <div className="md3-sheet-list">
-              {toolsActions.map((item) => (
-                <button
-                  key={item.action}
-                  type="button"
-                  className="md3-sheet-item"
-                  disabled={item.disabled}
-                  onClick={() => trigger(item.action)}
-                >
-                  <span
-                    style={{
-                      flexShrink: 0,
-                      display: "inline-flex",
-                      color: "var(--md-sys-color-primary)",
-                    }}
-                  >
-                    {item.icon}
-                  </span>
-                  <span className="md3-sheet-item-text">
-                    <span className="md3-sheet-item-title">{item.title}</span>
-                    {item.subtitle && (
-                      <span className="md3-sheet-item-sub">
-                        {item.subtitle}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              className="rs-ctx-tile rs-ctx-tile--primary"
+              disabled={!hasOpposite}
+              onClick={() => trigger("move")}
+            >
+              <FolderInput size={18} style={{ flexShrink: 0 }} />
+              <span className="rs-ctx-tile-text">
+                <span className="rs-ctx-tile-title">Переместить →</span>
+                <span className="rs-ctx-tile-sub">
+                  {hasOpposite ? `В «${otherName}»` : "Нет цели"}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="rs-ctx-tile"
+              onClick={() => trigger("rename")}
+            >
+              <Pencil size={18} style={{ flexShrink: 0, color: "var(--md-sys-color-primary)" }} />
+              <span className="rs-ctx-tile-text">
+                <span className="rs-ctx-tile-title">Переименовать</span>
+                <span className="rs-ctx-tile-sub">Изменить имя</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="rs-ctx-tile rs-ctx-tile--danger"
+              onClick={() => trigger("delete")}
+            >
+              <Trash2 size={18} style={{ flexShrink: 0 }} />
+              <span className="rs-ctx-tile-text">
+                <span className="rs-ctx-tile-title">Удалить</span>
+                <span className="rs-ctx-tile-sub">Безвозвратно</span>
+              </span>
+            </button>
           </div>
 
-          <div>
-            <div className="md3-sheet-section-label">Операции</div>
-            <div className="md3-sheet-list">
-              {fileOps.map((item) => (
-                <button
-                  key={item.action}
-                  type="button"
-                  className={`md3-sheet-item ${
-                    item.tone === "danger" ? "md3-sheet-item--danger" : ""
-                  }`}
-                  disabled={item.disabled}
-                  onClick={() => trigger(item.action)}
-                >
-                  <span
-                    style={{
-                      flexShrink: 0,
-                      display: "inline-flex",
-                      color:
-                        item.tone === "danger"
-                          ? "var(--md-sys-color-error)"
-                          : "var(--md-sys-color-on-surface-variant)",
-                    }}
-                  >
-                    {item.icon}
-                  </span>
-                  <span className="md3-sheet-item-text">
-                    <span className="md3-sheet-item-title">{item.title}</span>
-                    {item.subtitle && (
-                      <span className="md3-sheet-item-sub">
-                        {item.subtitle}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              ))}
-            </div>
+          {/* Rich List Actions */}
+          <div className="rs-ctx-list">
+            {listActions.map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                className={`rs-ctx-row ${item.accent ? "rs-ctx-row--accent" : ""}`}
+                disabled={item.disabled}
+                onClick={() => trigger(item.action)}
+              >
+                <span className="rs-ctx-row-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="rs-ctx-tile-text">
+                  <span className="rs-ctx-tile-title">{item.title}</span>
+                  {item.subtitle && (
+                    <span className="rs-ctx-tile-sub">{item.subtitle}</span>
+                  )}
+                </span>
+                <ChevronRight
+                  size={16}
+                  className="rs-ctx-row-chevron"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
           </div>
         </div>
       </div>

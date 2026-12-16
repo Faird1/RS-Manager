@@ -6,7 +6,13 @@ export type PaneId = "left" | "right";
 
 export type ThemeMode = "dark" | "light" | "system";
 
-export type ThemeSeed = "indigo" | "emerald" | "violet" | "amber" | "ocean";
+export type ThemeSeed =
+  | "ocean"
+  | "emerald"
+  | "indigo"
+  | "amber"
+  | "crimson"
+  | "violet";
 
 export type ApkStudioTab =
   | "overview"

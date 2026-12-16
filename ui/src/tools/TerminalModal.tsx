@@ -6,6 +6,17 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import {
+  Check,
+  Copy,
+  Folder,
+  Play,
+  Shield,
+  ShieldAlert,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import { run_shell_command } from "../api";
 import type { ShellCommandResult } from "../types";
 import { formatApiError } from "../utils/format";
@@ -57,6 +68,7 @@ export function TerminalModal({
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   const draftRef = useRef<string>("");
 
   const entryIdRef = useRef(1);
@@ -191,7 +203,11 @@ export function TerminalModal({
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      setCopiedId(entry.id);
       onNotify("success", "Вывод команды скопирован");
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === entry.id ? null : prev));
+      }, 1800);
     } catch {
       onNotify("error", "Не удалось скопировать вывод");
     }
@@ -199,402 +215,177 @@ export function TerminalModal({
 
   return (
     <div
-      className="modal-backdrop"
+      className="md3-term-overlay"
       role="dialog"
       aria-modal="true"
       aria-label="Терминал"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      style={{
-        background: "color-mix(in srgb, var(--md-sys-color-scrim) 72%, transparent)",
-      }}
     >
-      <div
-        style={{
-          width: "min(980px, 100%)",
-          height: "min(86dvh, 780px)",
-          display: "flex",
-          flexDirection: "column",
-          background: "var(--md-sys-color-surface-container-high)",
-          color: "var(--md-sys-color-on-surface)",
-          borderRadius: "var(--md-sys-shape-corner-xl)",
-          border: "1px solid var(--md-sys-color-outline-variant)",
-          boxShadow: "var(--md-sys-elevation-3)",
-          overflow: "hidden",
-        }}
-      >
-        {/* Header with Working Directory & Root Toggle */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "10px",
-            padding: "14px 20px",
-            background: "var(--md-sys-color-surface-container)",
-            borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-            flexWrap: "wrap",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              minWidth: 0,
-              flex: "1 1 280px",
-              flexWrap: "wrap",
-            }}
-          >
-            <span
-              className="mono"
-              style={{
-                fontSize: "11px",
-                fontWeight: 700,
-                padding: "3px 9px",
-                borderRadius: "var(--md-sys-shape-corner-full)",
-                background: "var(--md-sys-color-primary-container)",
-                color: "var(--md-sys-color-on-primary-container)",
-              }}
-            >
-              SHELL
-            </span>
-            <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
-              Терминал
-            </h2>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                flex: "1 1 200px",
-                minWidth: "160px",
-              }}
-            >
-              <span
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--md-sys-color-on-surface-variant)",
-                  flexShrink: 0,
-                }}
-              >
-                Каталог:
+      <style>{TERMINAL_STYLES}</style>
+
+      <div className="md3-term-shell">
+        {/* MD3 Top App Bar */}
+        <header className="md3-term-header">
+          <div className="md3-term-header-start">
+            <div className="md3-term-avatar" aria-hidden="true">
+              <Terminal size={20} strokeWidth={2} />
+            </div>
+            <div className="md3-term-title-wrap">
+              <h2 className="md3-term-title">Терминал</h2>
+              <span className="md3-term-subtitle md3-term-mono">
+                {useRoot ? "root (su)" : "shell"}
               </span>
-              <input
-                type="text"
-                aria-label="Рабочий каталог"
-                value={cwd}
-                onChange={(e) => setCwd(e.target.value)}
-                className="mono"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: "30px",
-                  padding: "0 10px",
-                  borderRadius: "var(--md-sys-shape-corner-sm)",
-                  border: "1px solid var(--md-sys-color-outline-variant)",
-                  background: "var(--md-sys-color-surface-container-lowest)",
-                  color: "var(--md-sys-color-on-surface)",
-                  fontSize: "12px",
-                  outline: "none",
-                }}
-              />
             </div>
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              flexWrap: "wrap",
-            }}
-          >
+          <div className="md3-term-header-actions">
             {/* Root (su) Toggle Chip */}
             <button
               type="button"
               role="switch"
               aria-checked={useRoot}
               onClick={() => setUseRoot((v) => !v)}
-              style={{
-                height: "34px",
-                padding: "0 14px",
-                borderRadius: "var(--md-sys-shape-corner-full)",
-                border: useRoot
-                  ? "1.5px solid var(--md-sys-color-error)"
-                  : "1px solid var(--md-sys-color-outline-variant)",
-                background: useRoot
-                  ? "var(--md-sys-color-error-container)"
-                  : "var(--md-sys-color-surface-container-highest)",
-                color: useRoot
-                  ? "var(--md-sys-color-on-error-container)"
-                  : "var(--md-sys-color-on-surface)",
-                fontSize: "12px",
-                fontWeight: 700,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
+              className={`md3-term-root-chip ${useRoot ? "is-root" : ""}`}
             >
-              <span>{useRoot ? "●" : "○"}</span>
-              <span>Root (su)</span>
+              {useRoot ? (
+                <ShieldAlert size={15} strokeWidth={2} />
+              ) : (
+                <Shield size={15} strokeWidth={2} />
+              )}
+              <span>Root</span>
             </button>
 
             <button
               type="button"
+              className="md3-term-icon-btn"
               onClick={() => setEntries([])}
               disabled={entries.length === 0}
-              style={{
-                height: "34px",
-                padding: "0 12px",
-                borderRadius: "var(--md-sys-shape-corner-full)",
-                border: "1px solid var(--md-sys-color-outline-variant)",
-                background: "transparent",
-                color: "var(--md-sys-color-on-surface-variant)",
-                opacity: entries.length === 0 ? 0.45 : 1,
-                fontSize: "12px",
-                fontWeight: 500,
-                cursor: entries.length === 0 ? "not-allowed" : "pointer",
-              }}
+              title="Очистить вывод (Ctrl+L)"
+              aria-label="Очистить вывод"
             >
-              Очистить
+              <Trash2 size={18} strokeWidth={2} />
             </button>
 
             <button
               type="button"
+              className="md3-term-icon-btn"
               onClick={onClose}
-              style={{
-                height: "34px",
-                padding: "0 14px",
-                borderRadius: "var(--md-sys-shape-corner-full)",
-                border: "1px solid var(--md-sys-color-outline-variant)",
-                background: "transparent",
-                color: "var(--md-sys-color-on-surface)",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
+              title="Закрыть (Esc)"
+              aria-label="Закрыть"
             >
-              Закрыть
+              <X size={20} strokeWidth={2} />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Quick Command Chips */}
-        <div
-          style={{
-            flexShrink: 0,
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "9px 20px",
-            background: "var(--md-sys-color-surface-container-low)",
-            borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-            overflowX: "auto",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "11.5px",
-              color: "var(--md-sys-color-on-surface-variant)",
-              flexShrink: 0,
-            }}
-          >
-            Быстрые команды:
-          </span>
-          {QUICK_COMMANDS.map((quick) => (
-            <button
-              key={quick}
-              type="button"
-              disabled={running}
-              onClick={() => void executeCommand(quick)}
-              className="mono"
-              style={{
-                flexShrink: 0,
-                height: "28px",
-                padding: "0 12px",
-                borderRadius: "var(--md-sys-shape-corner-full)",
-                border: "1px solid var(--md-sys-color-outline-variant)",
-                background: "var(--md-sys-color-surface-container-high)",
-                color: "var(--md-sys-color-primary)",
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: running ? "wait" : "pointer",
-              }}
-            >
-              {quick}
-            </button>
-          ))}
-        </div>
+        {/* Working Directory + Quick Commands Bar */}
+        <section className="md3-term-controls">
+          <div className="md3-term-cwd-row">
+            <Folder
+              size={15}
+              strokeWidth={2}
+              className="md3-term-cwd-icon"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              aria-label="Рабочий каталог"
+              value={cwd}
+              onChange={(e) => setCwd(e.target.value)}
+              className="md3-term-cwd-input md3-term-mono"
+            />
+          </div>
+
+          <div className="md3-term-quick-row">
+            {QUICK_COMMANDS.map((quick) => (
+              <button
+                key={quick}
+                type="button"
+                disabled={running}
+                onClick={() => void executeCommand(quick)}
+                className="md3-term-quick-chip md3-term-mono"
+              >
+                {quick}
+              </button>
+            ))}
+          </div>
+        </section>
 
         {/* Monospace Transcript */}
-        <div
-          ref={scrollRef}
-          className="mono"
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflow: "auto",
-            padding: "16px 20px",
-            background: "var(--md-sys-color-surface-container-lowest)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "14px",
-            fontSize: "12.5px",
-            lineHeight: 1.5,
-          }}
-        >
+        <div ref={scrollRef} className="md3-term-transcript md3-term-mono">
           {entries.length === 0 ? (
-            <div
-              style={{
-                margin: "auto",
-                textAlign: "center",
-                maxWidth: "460px",
-                color: "var(--md-sys-color-on-surface-variant)",
-                fontFamily: "var(--font-sans)",
-              }}
-            >
-              <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "6px" }}>
+            <div className="md3-term-empty">
+              <div className="md3-term-empty-icon" aria-hidden="true">
+                <Terminal size={28} strokeWidth={1.8} />
+              </div>
+              <div className="md3-term-empty-title">
                 Интерактивная консоль готова
               </div>
-              <div style={{ fontSize: "12.5px" }}>
-                Введите команду ниже или выберите быструю команду сверху. Используйте клавиши ↑ / ↓ для навигации по истории команд и Ctrl+L для очистки.
+              <div className="md3-term-empty-desc">
+                Введите команду ниже или выберите быструю команду сверху.
+                Клавиши вверх/вниз — история команд, Ctrl+L — очистка.
               </div>
             </div>
           ) : (
             entries.map((entry) => {
               const exitCode = entry.result?.exit_code;
               const isSuccess = exitCode === 0 && !entry.error;
+              const hasCopyable = Boolean(
+                entry.result?.stdout || entry.result?.stderr || entry.error,
+              );
+              const isCopied = copiedId === entry.id;
               return (
-                <div
-                  key={entry.id}
-                  style={{
-                    padding: "12px 14px",
-                    borderRadius: "var(--md-sys-shape-corner-md)",
-                    background: "var(--md-sys-color-surface-container-low)",
-                    border: "1px solid var(--md-sys-color-outline-variant)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "8px",
-                  }}
-                >
+                <article key={entry.id} className="md3-term-card">
                   {/* Command Header Line */}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "8px",
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        minWidth: 0,
-                        flexWrap: "wrap",
-                      }}
-                    >
+                  <div className="md3-term-card-head">
+                    <div className="md3-term-card-cmd">
                       <span
-                        style={{
-                          fontWeight: 700,
-                          color: entry.usedRoot
-                            ? "var(--md-sys-color-error)"
-                            : "var(--md-sys-color-primary)",
-                        }}
+                        className={`md3-term-prompt ${
+                          entry.usedRoot ? "is-root" : ""
+                        }`}
                       >
                         {entry.usedRoot ? "root#" : "$"}
                       </span>
-                      <span
-                        style={{
-                          fontSize: "11.5px",
-                          color: "var(--md-sys-color-on-surface-variant)",
-                        }}
-                      >
-                        {entry.cwd}
-                      </span>
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          color: "var(--md-sys-color-on-surface)",
-                          wordBreak: "break-all",
-                        }}
-                      >
+                      <span className="md3-term-card-cwd">{entry.cwd}</span>
+                      <span className="md3-term-card-cmd-text">
                         {entry.command}
                       </span>
                     </div>
 
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        flexShrink: 0,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          color: "var(--md-sys-color-on-surface-variant)",
-                        }}
-                      >
-                        {entry.timestamp}
-                      </span>
+                    <div className="md3-term-card-meta">
+                      <span className="md3-term-time">{entry.timestamp}</span>
                       {entry.usedRoot && (
-                        <span
-                          style={{
-                            fontSize: "10.5px",
-                            fontWeight: 700,
-                            padding: "1px 7px",
-                            borderRadius: "var(--md-sys-shape-corner-full)",
-                            background: "var(--md-sys-color-error-container)",
-                            color: "var(--md-sys-color-on-error-container)",
-                          }}
-                        >
+                        <span className="md3-term-badge md3-term-badge--error">
                           su
                         </span>
                       )}
                       {exitCode !== undefined && (
                         <span
-                          style={{
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            padding: "1px 8px",
-                            borderRadius: "var(--md-sys-shape-corner-full)",
-                            background: isSuccess
-                              ? "var(--md-sys-color-primary-container)"
-                              : "var(--md-sys-color-error-container)",
-                            color: isSuccess
-                              ? "var(--md-sys-color-on-primary-container)"
-                              : "var(--md-sys-color-on-error-container)",
-                          }}
+                          className={`md3-term-badge ${
+                            isSuccess
+                              ? "md3-term-badge--ok"
+                              : "md3-term-badge--error"
+                          }`}
                         >
                           exit {exitCode}
                         </span>
                       )}
-                      {(entry.result?.stdout ||
-                        entry.result?.stderr ||
-                        entry.error) && (
+                      {hasCopyable && (
                         <button
                           type="button"
                           onClick={() => void handleCopyOutput(entry)}
-                          style={{
-                            height: "22px",
-                            padding: "0 8px",
-                            borderRadius: "var(--md-sys-shape-corner-full)",
-                            border:
-                              "1px solid var(--md-sys-color-outline-variant)",
-                            background: "transparent",
-                            color: "var(--md-sys-color-on-surface-variant)",
-                            fontSize: "10.5px",
-                            cursor: "pointer",
-                          }}
+                          className="md3-term-copy-btn"
+                          aria-label="Копировать вывод"
+                          title="Копировать вывод"
                         >
-                          Копир.
+                          {isCopied ? (
+                            <Check size={13} strokeWidth={2.2} />
+                          ) : (
+                            <Copy size={13} strokeWidth={2} />
+                          )}
+                          <span>{isCopied ? "Скоп." : "Копир."}</span>
                         </button>
                       )}
                     </div>
@@ -602,107 +393,42 @@ export function TerminalModal({
 
                   {/* stdout */}
                   {entry.result?.stdout && (
-                    <pre
-                      style={{
-                        margin: 0,
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                        color: "var(--md-sys-color-on-surface)",
-                      }}
-                    >
-                      {entry.result.stdout}
-                    </pre>
+                    <pre className="md3-term-stdout">{entry.result.stdout}</pre>
                   )}
 
                   {/* stderr */}
                   {entry.result?.stderr && (
-                    <pre
-                      style={{
-                        margin: 0,
-                        padding: "8px 10px",
-                        borderRadius: "var(--md-sys-shape-corner-sm)",
-                        background:
-                          "color-mix(in srgb, var(--md-sys-color-error-container) 35%, transparent)",
-                        border: "1px solid var(--md-sys-color-error)",
-                        color: "var(--md-sys-color-error)",
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {entry.result.stderr}
-                    </pre>
+                    <pre className="md3-term-stderr">{entry.result.stderr}</pre>
                   )}
 
                   {/* API Error */}
                   {entry.error && (
-                    <div
-                      style={{
-                        padding: "8px 10px",
-                        borderRadius: "var(--md-sys-shape-corner-sm)",
-                        background: "var(--md-sys-color-error-container)",
-                        color: "var(--md-sys-color-on-error-container)",
-                      }}
-                    >
-                      {entry.error}
-                    </div>
+                    <div className="md3-term-api-err">{entry.error}</div>
                   )}
 
                   {entry.result &&
                     !entry.result.stdout &&
                     !entry.result.stderr && (
-                      <div
-                        style={{
-                          fontSize: "11.5px",
-                          fontStyle: "italic",
-                          color: "var(--md-sys-color-on-surface-variant)",
-                        }}
-                      >
-                        (пустой вывод)
-                      </div>
+                      <div className="md3-term-no-output">(пустой вывод)</div>
                     )}
-                </div>
+                </article>
               );
             })
           )}
 
           {running && (
-            <div
-              style={{
-                padding: "8px 12px",
-                color: "var(--md-sys-color-primary)",
-                fontSize: "12px",
-              }}
-            >
-              Выполнение команды…
-            </div>
+            <div className="md3-term-running">Выполнение команды…</div>
           )}
         </div>
 
         {/* Command Input Bar */}
-        <form
-          onSubmit={handleSubmit}
-          style={{
-            flexShrink: 0,
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-            padding: "12px 20px",
-            background: "var(--md-sys-color-surface-container)",
-            borderTop: "1px solid var(--md-sys-color-outline-variant)",
-          }}
-        >
+        <form onSubmit={handleSubmit} className="md3-term-input-bar">
           <span
-            className="mono"
-            style={{
-              fontWeight: 700,
-              fontSize: "14px",
-              color: useRoot
-                ? "var(--md-sys-color-error)"
-                : "var(--md-sys-color-primary)",
-              flexShrink: 0,
-            }}
+            className={`md3-term-input-prompt md3-term-mono ${
+              useRoot ? "is-root" : ""
+            }`}
           >
-            {useRoot ? "root#" : "$"}
+            {useRoot ? "#" : "$"}
           </span>
           <input
             ref={inputRef}
@@ -714,49 +440,536 @@ export function TerminalModal({
               setHistoryIndex(-1);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder="Введите shell-команду (↑/↓ — история)…"
-            className="mono"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: "40px",
-              padding: "0 12px",
-              borderRadius: "var(--md-sys-shape-corner-md)",
-              border: "1px solid var(--md-sys-color-outline)",
-              background: "var(--md-sys-color-surface-container-lowest)",
-              color: "var(--md-sys-color-on-surface)",
-              fontSize: "13px",
-              outline: "none",
-            }}
+            placeholder="Введите shell-команду…"
+            className="md3-term-input md3-term-mono"
           />
           <button
             type="submit"
             disabled={running || !command.trim()}
-            style={{
-              height: "40px",
-              padding: "0 18px",
-              borderRadius: "var(--md-sys-shape-corner-full)",
-              border: "none",
-              background:
-                running || !command.trim()
-                  ? "var(--md-sys-color-surface-container-highest)"
-                  : "var(--md-sys-color-primary)",
-              color:
-                running || !command.trim()
-                  ? "var(--md-sys-color-on-surface-variant)"
-                  : "var(--md-sys-color-on-primary)",
-              fontSize: "13px",
-              fontWeight: 700,
-              cursor: running || !command.trim() ? "not-allowed" : "pointer",
-              flexShrink: 0,
-            }}
+            className="md3-term-run-btn"
+            aria-label="Выполнить команду"
           >
-            {running ? "…" : "Выполнить"}
+            <Play size={16} strokeWidth={2.2} />
+            <span className="md3-term-run-label">
+              {running ? "…" : "Выполнить"}
+            </span>
           </button>
         </form>
       </div>
     </div>
   );
 }
+
+const TERMINAL_STYLES = `
+.md3-term-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 58%, transparent);
+  backdrop-filter: blur(4px);
+  font-family: var(--font-sans);
+}
+
+.md3-term-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.md3-term-shell {
+  width: min(980px, 100%);
+  max-width: 100%;
+  height: min(86dvh, 780px);
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  border-radius: var(--md-sys-shape-corner-xl);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  overflow: hidden;
+}
+
+.md3-term-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 58px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-term-header-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.md3-term-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.md3-term-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.md3-term-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.md3-term-subtitle {
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md3-term-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.md3-term-root-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.md3-term-root-chip.is-root {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  border-color: var(--md-sys-color-error);
+}
+
+.md3-term-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.md3-term-icon-btn:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+}
+
+.md3-term-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.md3-term-controls {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--md-sys-color-surface-container-low);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-term-cwd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.md3-term-cwd-icon {
+  color: var(--md-sys-color-primary);
+  flex-shrink: 0;
+}
+
+.md3-term-cwd-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 12px;
+  outline: none;
+}
+
+.md3-term-cwd-input:focus {
+  border-color: var(--md-sys-color-primary);
+}
+
+.md3-term-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+
+.md3-term-quick-chip {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.md3-term-quick-chip:hover:not(:disabled) {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.md3-term-quick-chip:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.md3-term-transcript {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px;
+  background: var(--md-sys-color-surface-container-lowest);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md3-term-empty {
+  margin: auto;
+  text-align: center;
+  max-width: 420px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+}
+
+.md3-term-empty-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.md3-term-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.md3-term-empty-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md3-term-card {
+  padding: 12px 14px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-surface-container);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.md3-term-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.md3-term-card-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 160px;
+  flex-wrap: wrap;
+}
+
+.md3-term-prompt {
+  font-weight: 700;
+  color: var(--md-sys-color-primary);
+}
+
+.md3-term-prompt.is-root {
+  color: var(--md-sys-color-error);
+}
+
+.md3-term-card-cwd {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  word-break: break-all;
+}
+
+.md3-term-card-cmd-text {
+  font-weight: 700;
+  color: var(--md-sys-color-on-surface);
+  word-break: break-all;
+}
+
+.md3-term-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.md3-term-time {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md3-term-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--md-sys-shape-corner-full);
+}
+
+.md3-term-badge--ok {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.md3-term-badge--error {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+.md3-term-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.md3-term-stdout {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  color: var(--md-sys-color-on-surface);
+}
+
+.md3-term-stderr {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: color-mix(in srgb, var(--md-sys-color-error-container) 45%, transparent);
+  border: 1px solid var(--md-sys-color-error);
+  color: var(--md-sys-color-error);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.md3-term-api-err {
+  padding: 8px 10px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+.md3-term-no-output {
+  font-size: 11.5px;
+  font-style: italic;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md3-term-running {
+  padding: 8px 12px;
+  color: var(--md-sys-color-primary);
+  font-size: 12px;
+}
+
+.md3-term-input-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--md-sys-color-surface-container);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-term-input-prompt {
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--md-sys-color-primary);
+  flex-shrink: 0;
+}
+
+.md3-term-input-prompt.is-root {
+  color: var(--md-sys-color-error);
+}
+
+.md3-term-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 13px;
+  outline: none;
+}
+
+.md3-term-input:focus {
+  border-color: var(--md-sys-color-primary);
+}
+
+.md3-term-run-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.md3-term-run-btn:disabled {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 680px) {
+  .md3-term-overlay {
+    padding: 0;
+  }
+
+  .md3-term-shell {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .md3-term-icon-btn {
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .md3-term-root-chip {
+    min-height: 44px;
+  }
+
+  .md3-term-quick-chip {
+    min-height: 36px;
+  }
+
+  .md3-term-controls {
+    padding: 8px 12px;
+  }
+
+  .md3-term-transcript {
+    padding: 10px 12px;
+  }
+
+  .md3-term-input-bar {
+    padding: 8px 10px;
+  }
+
+  .md3-term-run-btn {
+    min-width: 48px;
+    min-height: 48px;
+  }
+}
+
+@media (max-width: 480px) {
+  .md3-term-run-label {
+    display: none;
+  }
+
+  .md3-term-run-btn {
+    padding: 0;
+  }
+}
+`;
 
 export default TerminalModal;

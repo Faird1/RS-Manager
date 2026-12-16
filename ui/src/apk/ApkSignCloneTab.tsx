@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowUpRight,
+  Check,
+  Copy,
+  FolderArchive,
+  KeyRound,
+  Package,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+} from "lucide-react";
+import {
   edit_apk_metadata,
   inspect_apk,
   merge_split_apk,
@@ -60,28 +71,34 @@ function SignResultCard({
   return (
     <div className="apks-result-card">
       <div className="apks-card-header">
-        <strong className="apks-result-title">{title}</strong>
+        <strong className="apks-result-title">
+          <ShieldCheck size={17} />
+          <span>{title}</span>
+        </strong>
         <div className="apks-row-gap">
           <span
             className={`apks-badge ${
               result.aligned ? "apks-badge--primary" : "apks-badge--muted"
             }`}
           >
-            Zipalign {result.aligned ? "✓" : "—"}
+            {result.aligned && <Check size={12} strokeWidth={2.5} />}
+            <span>Zipalign</span>
           </span>
           <span
             className={`apks-badge ${
               result.v1_signed ? "apks-badge--primary" : "apks-badge--muted"
             }`}
           >
-            v1 {result.v1_signed ? "✓" : "—"}
+            {result.v1_signed && <Check size={12} strokeWidth={2.5} />}
+            <span>v1</span>
           </span>
           <span
             className={`apks-badge ${
               result.v2_signed ? "apks-badge--primary" : "apks-badge--muted"
             }`}
           >
-            v2 {result.v2_signed ? "✓" : "—"}
+            {result.v2_signed && <Check size={12} strokeWidth={2.5} />}
+            <span>v2</span>
           </span>
         </div>
       </div>
@@ -94,7 +111,8 @@ function SignResultCard({
             className="apks-cert-copy mono"
             onClick={() => onCopy(result.output_path, "Путь файла скопирован")}
           >
-            {result.output_path}
+            <span>{result.output_path}</span>
+            <Copy size={14} />
           </button>
         </div>
         <div className="apks-cert-row">
@@ -106,19 +124,21 @@ function SignResultCard({
               onCopy(result.cert_sha256, "SHA-256 сертификата скопирован")
             }
           >
-            {result.cert_sha256 || "—"}
+            <span>{result.cert_sha256 || "—"}</span>
+            <Copy size={14} />
           </button>
         </div>
       </div>
 
       {result.output_path && result.output_path !== currentApkPath && (
-        <div className="apks-row-gap" style={{ marginTop: "10px" }}>
+        <div className="apks-row-gap" style={{ marginTop: "4px" }}>
           <button
             type="button"
             className="apks-btn-tonal"
             onClick={() => onOpenApk(result.output_path)}
           >
-            Открыть результат в APK Студии
+            <ArrowUpRight size={16} />
+            <span>Открыть в APK Студии</span>
           </button>
         </div>
       )}
@@ -340,7 +360,7 @@ export function ApkSignCloneTab({
 
   return (
     <div className="apks-tab-stack">
-      {/* MD3 Segmented Control */}
+      {/* MD3 3-Way Segmented Button */}
       <div
         className="apks-segmented"
         role="tablist"
@@ -353,7 +373,8 @@ export function ApkSignCloneTab({
           className={`apks-seg-btn ${section === "clone" ? "is-active" : ""}`}
           onClick={() => setSection("clone")}
         >
-          Клонирование и метаданные
+          {section === "clone" ? <Check size={14} /> : <Copy size={14} />}
+          <span>Клон</span>
         </button>
         <button
           type="button"
@@ -362,7 +383,8 @@ export function ApkSignCloneTab({
           className={`apks-seg-btn ${section === "sign" ? "is-active" : ""}`}
           onClick={() => setSection("sign")}
         >
-          Zipalign и Подпись (v1 + v2)
+          {section === "sign" ? <Check size={14} /> : <KeyRound size={14} />}
+          <span>Подпись</span>
         </button>
         <button
           type="button"
@@ -371,7 +393,8 @@ export function ApkSignCloneTab({
           className={`apks-seg-btn ${section === "merge" ? "is-active" : ""}`}
           onClick={() => setSection("merge")}
         >
-          Объединить .xapk / .apks
+          {section === "merge" ? <Check size={14} /> : <FolderArchive size={14} />}
+          <span>Split APK</span>
         </button>
       </div>
 
@@ -379,11 +402,14 @@ export function ApkSignCloneTab({
       {section === "clone" && (
         <section className="apks-card">
           <div className="apks-card-header">
-            <div>
-              <h4 className="apks-card-title">Клонирование и метаданные APK</h4>
+            <div style={{ minWidth: 0, flex: "1 1 200px" }}>
+              <div className="apks-card-title-row">
+                <Package size={16} className="apks-card-title-icon" />
+                <h4 className="apks-card-title">Клонирование и метаданные APK</h4>
+              </div>
               <p className="apks-card-desc">
-                Измените имя пакета (для установки копии рядом с оригиналом),
-                название приложения, версию и флаг отладки.
+                Измените имя пакета (для параллельной установки), название
+                приложения, версию и флаг отладки.
               </p>
             </div>
             {apkPath && (
@@ -393,7 +419,8 @@ export function ApkSignCloneTab({
                 disabled={loadingMeta}
                 onClick={() => void handleLoadCurrentMetadata()}
               >
-                {loadingMeta ? "Загрузка..." : "Заполнить из APK"}
+                <RefreshCw size={14} />
+                <span>{loadingMeta ? "Загрузка..." : "Из APK"}</span>
               </button>
             )}
           </div>
@@ -408,7 +435,7 @@ export function ApkSignCloneTab({
                 <label className="apks-label" htmlFor="apks-clone-pkg">
                   Имя пакета (package name)
                 </label>
-                <div className="apks-row-gap">
+                <div className="apks-input-action-row">
                   <input
                     id="apks-clone-pkg"
                     type="text"
@@ -419,7 +446,7 @@ export function ApkSignCloneTab({
                   />
                   <button
                     type="button"
-                    className="apks-btn-tonal"
+                    className="apks-btn-tonal apks-btn-xs"
                     onClick={() =>
                       setNewPackageName((prev) =>
                         prev.endsWith(".clone")
@@ -485,8 +512,8 @@ export function ApkSignCloneTab({
                   {(
                     [
                       { id: "unchanged", label: "Не менять" },
-                      { id: "true", label: "Включить (debuggable=true)" },
-                      { id: "false", label: "Выключить (debuggable=false)" },
+                      { id: "true", label: "debuggable=true" },
+                      { id: "false", label: "debuggable=false" },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -497,7 +524,8 @@ export function ApkSignCloneTab({
                       }`}
                       onClick={() => setDebuggableChoice(opt.id)}
                     >
-                      {opt.label}
+                      {debuggableChoice === opt.id && <Check size={13} />}
+                      <span>{opt.label}</span>
                     </button>
                   ))}
                 </div>
@@ -505,7 +533,7 @@ export function ApkSignCloneTab({
 
               <div className="apks-field">
                 <label className="apks-label" htmlFor="apks-clone-out">
-                  Путь сохранения (оставьте пустым для перезаписи исходного APK)
+                  Путь сохранения (пусто = перезапись исходного APK)
                 </label>
                 <input
                   id="apks-clone-out"
@@ -527,7 +555,7 @@ export function ApkSignCloneTab({
                   <span className="apks-switch-track" aria-hidden="true">
                     <span className="apks-switch-thumb" />
                   </span>
-                  <span>Автоподпись APK (v1 + v2) + Zipalign</span>
+                  <span>Автоподпись (v1 + v2) + Zipalign</span>
                 </label>
 
                 <button
@@ -536,7 +564,8 @@ export function ApkSignCloneTab({
                   disabled={cloneBusy}
                   onClick={() => void handleCloneSubmit()}
                 >
-                  {cloneBusy ? "Сборка APK..." : "Применить изменения и собрать APK"}
+                  <Save size={15} />
+                  <span>{cloneBusy ? "Сборка APK..." : "Собрать APK"}</span>
                 </button>
               </div>
             </div>
@@ -558,8 +587,11 @@ export function ApkSignCloneTab({
       {section === "sign" && (
         <section className="apks-card">
           <div className="apks-card-header">
-            <div>
-              <h4 className="apks-card-title">Zipalign и Подпись APK (v1 + v2)</h4>
+            <div style={{ minWidth: 0 }}>
+              <div className="apks-card-title-row">
+                <KeyRound size={16} className="apks-card-title-icon" />
+                <h4 className="apks-card-title">Zipalign и Подпись (v1 + v2)</h4>
+              </div>
               <p className="apks-card-desc">
                 Выравнивание ресурсов на 4 байта и подпись по схемам JAR (v1) и
                 APK Signature Scheme v2 одним нажатием.
@@ -583,7 +615,8 @@ export function ApkSignCloneTab({
                     }`}
                     onClick={() => setSignMode("builtin")}
                   >
-                    Встроенный тестовый ключ RS Manager (1 нажатие)
+                    {signMode === "builtin" && <Check size={13} />}
+                    <span>Встроенный ключ (1 клик)</span>
                   </button>
                   <button
                     type="button"
@@ -592,16 +625,20 @@ export function ApkSignCloneTab({
                     }`}
                     onClick={() => setSignMode("custom")}
                   >
-                    Свой PEM-ключ и сертификат
+                    {signMode === "custom" && <Check size={13} />}
+                    <span>Свой PEM-ключ</span>
                   </button>
                 </div>
               </div>
 
               {signMode === "builtin" ? (
                 <div className="apks-info-note">
-                  Используется встроенный тестовый ключ RS Manager (RSA + SHA-256).
-                  Подходит для моментальной установки модифицированных APK на
-                  устройство без настройки keystore.
+                  <ShieldCheck size={17} />
+                  <span>
+                    Используется встроенный тестовый ключ RS Manager (RSA +
+                    SHA-256). Подходит для быстрой установки модифицированных APK
+                    без настройки keystore.
+                  </span>
                 </div>
               ) : (
                 <div className="apks-two-col">
@@ -612,7 +649,7 @@ export function ApkSignCloneTab({
                     <textarea
                       id="apks-key-pem"
                       className="apks-input apks-pem-area mono"
-                      rows={6}
+                      rows={5}
                       value={keyPem}
                       onChange={(e) => setKeyPem(e.target.value)}
                       placeholder={"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"}
@@ -625,7 +662,7 @@ export function ApkSignCloneTab({
                     <textarea
                       id="apks-cert-pem"
                       className="apks-input apks-pem-area mono"
-                      rows={6}
+                      rows={5}
                       value={certPem}
                       onChange={(e) => setCertPem(e.target.value)}
                       placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
@@ -636,7 +673,7 @@ export function ApkSignCloneTab({
 
               <div className="apks-field">
                 <label className="apks-label" htmlFor="apks-sign-out">
-                  Итоговый APK (оставьте пустым для перезаписи / автоимени)
+                  Итоговый APK (пусто = перезапись / автоимя)
                 </label>
                 <input
                   id="apks-sign-out"
@@ -649,7 +686,7 @@ export function ApkSignCloneTab({
               </div>
 
               <div className="apks-form-footer">
-                <span className="apks-muted-text mono">
+                <span className="apks-source-hint mono">
                   Источник: {apkPath}
                 </span>
                 <button
@@ -658,9 +695,10 @@ export function ApkSignCloneTab({
                   disabled={signBusy}
                   onClick={() => void handleSignSubmit()}
                 >
-                  {signBusy
-                    ? "Выравнивание и подпись..."
-                    : "Выполнить Zipalign и Подписать APK"}
+                  <ShieldCheck size={15} />
+                  <span>
+                    {signBusy ? "Подпись..." : "Zipalign и Подписать"}
+                  </span>
                 </button>
               </div>
             </div>
@@ -682,8 +720,13 @@ export function ApkSignCloneTab({
       {section === "merge" && (
         <section className="apks-card">
           <div className="apks-card-header">
-            <div>
-              <h4 className="apks-card-title">Объединить .xapk / .apks в единый APK</h4>
+            <div style={{ minWidth: 0 }}>
+              <div className="apks-card-title-row">
+                <FolderArchive size={16} className="apks-card-title-icon" />
+                <h4 className="apks-card-title">
+                  Объединить .xapk / .apks в APK
+                </h4>
+              </div>
               <p className="apks-card-desc">
                 Конвертирует многотомный Split APK пакет (.xapk, .apks, .apkm) в
                 один автономный и подписанный установочный файл .apk.
@@ -745,7 +788,8 @@ export function ApkSignCloneTab({
                 disabled={mergeBusy || !bundlePath.trim() || !mergeOutputPath.trim()}
                 onClick={() => void handleMergeSubmit()}
               >
-                {mergeBusy ? "Объединение..." : "Объединить в один .apk"}
+                <FolderArchive size={15} />
+                <span>{mergeBusy ? "Объединение..." : "Объединить в .apk"}</span>
               </button>
             </div>
           </div>

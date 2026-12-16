@@ -1,4 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Regex,
+  Replace,
+  RotateCcw,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { batch_rename_apply, batch_rename_preview } from "../api";
 import type {
   BatchRenamePreviewItem,
@@ -6,7 +16,6 @@ import type {
   FileEntry,
 } from "../types";
 import { formatApiError, formatOpStats, pluralizeRu } from "../utils/format";
-import { CloseIcon, RenameIcon } from "./Icons";
 
 export interface BatchRenameModalProps {
   open: boolean;
@@ -19,18 +28,562 @@ export interface BatchRenameModalProps {
 type CaseTransformOption = null | "lower" | "upper" | "title";
 
 const TEMPLATE_TOKENS: { token: string; hint: string }[] = [
-  { token: "{name}", hint: "Имя без расширения" },
-  { token: "{ext}", hint: "Расширение" },
-  { token: "{num:03}", hint: "Счётчик (001, 002…)" },
-  { token: "{date}", hint: "Дата (ГГГГММДД)" },
+  { token: "{name}", hint: "Имя" },
+  { token: "{ext}", hint: "Расшир." },
+  { token: "{num:03}", hint: "001…" },
+  { token: "{date}", hint: "Дата" },
 ];
 
 const CASE_OPTIONS: { value: CaseTransformOption; label: string }[] = [
-  { value: null, label: "Без изменений" },
+  { value: null, label: "Без изм." },
   { value: "lower", label: "нижний" },
   { value: "upper", label: "ВЕРХНИЙ" },
   { value: "title", label: "Заглавные" },
 ];
+
+const STYLE_ID = "rs-batch-rename-modal-md3";
+
+const MODAL_CSS = `
+.br-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 58%, transparent);
+  backdrop-filter: blur(4px);
+}
+.br-dialog {
+  width: 100%;
+  max-width: 840px;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  border-radius: var(--md-sys-shape-corner-xl);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  overflow: hidden;
+}
+.br-topbar {
+  flex-shrink: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(6px + env(safe-area-inset-top)) 12px 6px 8px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.br-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.br-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.br-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+  color: var(--md-sys-color-on-surface);
+}
+.br-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.br-title-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  flex-shrink: 0;
+}
+.br-title-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.br-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.br-subtitle {
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.br-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+.br-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.br-primary-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.br-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.br-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.br-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.br-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.br-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.br-input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+.br-input:focus {
+  border-color: var(--md-sys-color-primary);
+}
+.br-input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.72;
+}
+.br-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.br-assist-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.br-assist-chip:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container-highest);
+  border-color: var(--md-sys-color-outline);
+}
+.br-assist-token {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+}
+.br-assist-hint {
+  color: var(--md-sys-color-on-surface-variant);
+}
+.br-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.br-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.br-toggle-chip.is-active {
+  background: var(--md-sys-color-secondary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.br-bottom-controls {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+.br-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.br-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.br-seg-btn.is-active {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.br-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.br-preview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.br-preview-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+.br-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--md-sys-shape-corner-full);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.br-pill--info {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.br-pill--error {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+.br-pill--muted {
+  color: var(--md-sys-color-on-surface-variant);
+  padding: 2px 4px;
+}
+.br-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--md-sys-shape-corner-full);
+}
+.br-text-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
+}
+.br-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.br-alert-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.br-preview-list {
+  flex: 1 1 200px;
+  min-height: 140px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-radius: var(--md-sys-shape-corner-lg);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+.br-preview-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 20px minmax(0, 1fr) 92px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.br-preview-row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 20px minmax(0, 1fr) 92px;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 12.5px;
+}
+.br-preview-row:last-child {
+  border-bottom: none;
+}
+.br-preview-row.is-changed {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 22%, transparent);
+}
+.br-preview-row.is-conflict {
+  background: color-mix(in srgb, var(--md-sys-color-error-container) 48%, transparent);
+}
+.br-col-idx {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: right;
+}
+.br-col-old {
+  font-family: var(--font-mono);
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.br-col-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--md-sys-color-outline);
+}
+.br-col-arrow.is-changed {
+  color: var(--md-sys-color-primary);
+}
+.br-col-arrow.is-conflict {
+  color: var(--md-sys-color-error);
+}
+.br-col-new {
+  font-family: var(--font-mono);
+  color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.br-col-new.is-changed {
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+}
+.br-col-new.is-conflict {
+  font-weight: 600;
+  color: var(--md-sys-color-error);
+}
+.br-col-status {
+  display: flex;
+  justify-content: flex-end;
+}
+.br-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: var(--md-sys-shape-corner-full);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.br-status-badge--conflict {
+  background: var(--md-sys-color-error);
+  color: var(--md-sys-color-on-error);
+}
+.br-status-badge--changed {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.br-status-badge--same {
+  color: var(--md-sys-color-on-surface-variant);
+}
+.br-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+}
+
+@media (max-width: 639px) {
+  .br-backdrop {
+    padding: 0;
+  }
+  .br-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: var(--md-sys-color-surface);
+  }
+  .br-title-badge {
+    display: none;
+  }
+  .br-body {
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+  .br-card {
+    padding: 12px;
+    gap: 10px;
+  }
+  .br-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .br-bottom-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .br-segmented {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .br-preview-head {
+    display: none;
+  }
+  .br-preview-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "idx status"
+      "old old"
+      "arrow new";
+    gap: 4px 6px;
+    padding: 10px 12px;
+  }
+  .br-col-idx {
+    grid-area: idx;
+    text-align: left;
+  }
+  .br-col-status {
+    grid-area: status;
+  }
+  .br-col-old {
+    grid-area: old;
+    font-size: 12px;
+  }
+  .br-col-arrow {
+    grid-area: arrow;
+    justify-content: flex-start;
+  }
+  .br-col-new {
+    grid-area: new;
+    font-size: 12.5px;
+  }
+}
+`;
+
+function ensureModalStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = MODAL_CSS;
+  document.head.appendChild(style);
+}
 
 export function BatchRenameModal({
   open,
@@ -58,6 +611,10 @@ export function BatchRenameModal({
   const requestSeqRef = useRef(0);
   const wasOpenRef = useRef(false);
 
+  useEffect(() => {
+    ensureModalStyles();
+  }, []);
+
   const paths = useMemo(() => entries.map((entry) => entry.path), [entries]);
 
   const rule: BatchRenameRule = useMemo(
@@ -66,7 +623,10 @@ export function BatchRenameModal({
       replacement,
       use_regex: useRegex,
       template: template.trim() ? template : null,
-      start_index: Number.isFinite(startIndex) && startIndex >= 0 ? Math.floor(startIndex) : 0,
+      start_index:
+        Number.isFinite(startIndex) && startIndex >= 0
+          ? Math.floor(startIndex)
+          : 0,
       case_transform: caseTransform,
     }),
     [pattern, replacement, useRegex, template, startIndex, caseTransform],
@@ -216,54 +776,68 @@ export function BatchRenameModal({
       role="dialog"
       aria-modal="true"
       aria-label="Пакетное переименование"
-      style={styles.backdrop}
+      className="br-backdrop"
       onClick={() => {
         if (!applying) onClose();
       }}
     >
-      <div style={styles.dialog} onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
-        <div style={styles.header}>
-          <div style={styles.titleRow}>
-            <span style={styles.titleIcon}>
-              <RenameIcon size={20} />
+      <div className="br-dialog" onClick={(e) => e.stopPropagation()}>
+        {/* 48px MD3 Full-Screen Dialog Top App Bar */}
+        <header className="br-topbar">
+          <div className="br-topbar-left">
+            <button
+              type="button"
+              aria-label="Закрыть"
+              disabled={applying}
+              onClick={onClose}
+              className="br-icon-btn"
+            >
+              <X size={20} strokeWidth={2} />
+            </button>
+            <span className="br-title-badge" aria-hidden="true">
+              <Replace size={17} strokeWidth={2} />
             </span>
-            <div style={styles.titleBlock}>
-              <h2 style={styles.title}>Пакетное переименование</h2>
-              <span style={styles.subtitle}>
+            <div className="br-title-block">
+              <h2 className="br-title">Переименование</h2>
+              <span className="br-subtitle">
                 Выбрано: {pluralizeRu(entries.length, "объект", "объекта", "объектов")}
               </span>
             </div>
           </div>
+
           <button
             type="button"
-            aria-label="Закрыть"
-            disabled={applying}
-            onClick={onClose}
-            style={styles.iconBtn}
+            disabled={!canApply}
+            onClick={() => void handleApply()}
+            className="br-primary-btn"
           >
-            <CloseIcon size={18} />
+            <Check size={15} strokeWidth={2.25} />
+            <span>
+              {applying
+                ? "Применяем…"
+                : `Применить${changedCount > 0 ? ` (${changedCount})` : ""}`}
+            </span>
           </button>
-        </div>
+        </header>
 
-        {/* Body */}
-        <div style={styles.body}>
-          {/* Controls Section */}
-          <div style={styles.controlsCard}>
+        {/* Scrollable Body */}
+        <div className="br-body">
+          <section className="br-card">
             {/* Template */}
-            <div style={styles.fieldGroup}>
-              <div style={styles.fieldLabelRow}>
-                <label htmlFor="batch-rename-template" style={styles.label}>
-                  Шаблон имени
+            <div className="br-field">
+              <div className="br-field-header">
+                <label htmlFor="batch-rename-template" className="br-label">
+                  <Sparkles size={14} strokeWidth={2} />
+                  <span>Шаблон имени</span>
                 </label>
                 {template && (
                   <button
                     type="button"
                     disabled={applying}
                     onClick={() => setTemplate("")}
-                    style={styles.textBtn}
+                    className="br-text-btn"
                   >
-                    Очистить шаблон
+                    Очистить
                   </button>
                 )}
               </div>
@@ -271,14 +845,13 @@ export function BatchRenameModal({
                 id="batch-rename-template"
                 ref={templateInputRef}
                 type="text"
-                className="mono"
                 value={template}
                 disabled={applying}
-                placeholder="Например: photo_{num:03}_{date}.{ext} (оставьте пустым для исходного имени)"
+                placeholder="photo_{num:03}_{date}.{ext}"
                 onChange={(e) => setTemplate(e.target.value)}
-                style={styles.input}
+                className="br-input"
               />
-              <div style={styles.chipsRow}>
+              <div className="br-chips-row">
                 {TEMPLATE_TOKENS.map((item) => (
                   <button
                     key={item.token}
@@ -286,23 +859,22 @@ export function BatchRenameModal({
                     disabled={applying}
                     title={item.hint}
                     onClick={() => insertToken(item.token)}
-                    style={styles.assistChip}
+                    className="br-assist-chip"
                   >
-                    <span className="mono" style={styles.assistChipToken}>
-                      {item.token}
-                    </span>
-                    <span style={styles.assistChipHint}>{item.hint}</span>
+                    <span className="br-assist-token">{item.token}</span>
+                    <span className="br-assist-hint">{item.hint}</span>
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Find & Replace + Regex */}
-            <div style={styles.twoColGrid}>
-              <div style={styles.fieldGroup}>
-                <div style={styles.fieldLabelRow}>
-                  <label htmlFor="batch-rename-pattern" style={styles.label}>
-                    Поиск
+            {/* Find & Replace */}
+            <div className="br-two-col">
+              <div className="br-field">
+                <div className="br-field-header">
+                  <label htmlFor="batch-rename-pattern" className="br-label">
+                    <Replace size={14} strokeWidth={2} />
+                    <span>Поиск</span>
                   </label>
                   <button
                     type="button"
@@ -310,69 +882,67 @@ export function BatchRenameModal({
                     aria-checked={useRegex}
                     disabled={applying}
                     onClick={() => setUseRegex((v) => !v)}
-                    style={{
-                      ...styles.toggleChip,
-                      ...(useRegex ? styles.toggleChipActive : {}),
-                    }}
+                    className={`br-toggle-chip ${useRegex ? "is-active" : ""}`}
                   >
-                    <span className="mono">.*</span>
+                    <Regex size={13} strokeWidth={2} />
                     <span>Regex</span>
                   </button>
                 </div>
                 <input
                   id="batch-rename-pattern"
                   type="text"
-                  className="mono"
                   value={pattern}
                   disabled={applying}
-                  placeholder={useRegex ? "Регулярное выражение, напр. (\\d+)" : "Текст для замены"}
+                  placeholder={useRegex ? "Например: (\\d+)" : "Текст для замены"}
                   onChange={(e) => setPattern(e.target.value)}
-                  style={styles.input}
+                  className="br-input"
                 />
               </div>
 
-              <div style={styles.fieldGroup}>
-                <label htmlFor="batch-rename-replacement" style={styles.label}>
+              <div className="br-field">
+                <label htmlFor="batch-rename-replacement" className="br-label">
                   Замена
                 </label>
                 <input
                   id="batch-rename-replacement"
                   type="text"
-                  className="mono"
                   value={replacement}
                   disabled={applying}
                   placeholder={useRegex ? "Например: img_$1" : "На что заменить"}
                   onChange={(e) => setReplacement(e.target.value)}
-                  style={styles.input}
+                  className="br-input"
                 />
               </div>
             </div>
 
             {/* Start Index + Case Transform */}
-            <div style={styles.bottomControlsRow}>
-              <div style={styles.startIndexWrap}>
-                <label htmlFor="batch-rename-start" style={styles.label}>
-                  Начальный номер
+            <div className="br-bottom-controls">
+              <div className="br-field">
+                <label htmlFor="batch-rename-start" className="br-label">
+                  Нач. номер
                 </label>
                 <input
                   id="batch-rename-start"
                   type="number"
                   min={0}
                   step={1}
-                  className="mono"
                   value={startIndex}
                   disabled={applying}
                   onChange={(e) => {
                     const parsed = Number.parseInt(e.target.value, 10);
                     setStartIndex(Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
                   }}
-                  style={styles.numberInput}
+                  className="br-input"
                 />
               </div>
 
-              <div style={styles.caseGroup}>
-                <span style={styles.label}>Регистр</span>
-                <div style={styles.segmentedRow} role="radiogroup" aria-label="Регистр">
+              <div className="br-field">
+                <span className="br-label">Регистр</span>
+                <div
+                  className="br-segmented"
+                  role="radiogroup"
+                  aria-label="Регистр"
+                >
                   {CASE_OPTIONS.map((opt) => {
                     const selected = caseTransform === opt.value;
                     return (
@@ -383,563 +953,133 @@ export function BatchRenameModal({
                         aria-checked={selected}
                         disabled={applying}
                         onClick={() => setCaseTransform(opt.value)}
-                        style={{
-                          ...styles.segmentedBtn,
-                          ...(selected ? styles.segmentedBtnActive : {}),
-                        }}
+                        className={`br-seg-btn ${selected ? "is-active" : ""}`}
                       >
-                        {opt.label}
+                        {selected && <Check size={13} strokeWidth={2.4} />}
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
           {/* Preview Status Strip */}
-          <div style={styles.previewToolbar}>
-            <div style={styles.previewStats}>
-              <span style={styles.previewHeading}>Предпросмотр «Было → Станет»</span>
-              <span style={styles.pillInfo}>
+          <div className="br-preview-bar">
+            <div className="br-preview-stats">
+              <span className="br-preview-title">Предпросмотр</span>
+              <span className="br-pill br-pill--info">
                 Изменится: {changedCount} из {previewItems.length}
               </span>
               {conflictCount > 0 && (
-                <span style={styles.pillError}>
-                  Конфликтов: {conflictCount}
+                <span className="br-pill br-pill--error">
+                  <AlertTriangle size={12} strokeWidth={2.2} />
+                  <span>Конфликтов: {conflictCount}</span>
                 </span>
               )}
               {loadingPreview && (
-                <span style={styles.pillMuted}>Обновление…</span>
+                <span className="br-pill br-pill--muted">Обновление…</span>
               )}
             </div>
+
             <button
               type="button"
               disabled={applying}
               onClick={handleReset}
-              style={styles.textBtn}
+              className="br-text-btn"
             >
-              Сбросить правила
+              <RotateCcw size={13} strokeWidth={2} />
+              <span>Сбросить</span>
             </button>
           </div>
 
           {previewError && (
-            <div role="alert" style={styles.errorBanner}>
-              <strong>Ошибка предпросмотра:</strong> {previewError}
+            <div role="alert" className="br-alert">
+              <AlertTriangle size={16} strokeWidth={2} className="br-alert-icon" />
+              <span>
+                <strong>Ошибка предпросмотра:</strong> {previewError}
+              </span>
             </div>
           )}
 
           {conflictCount > 0 && !previewError && (
-            <div role="alert" style={styles.errorBanner}>
-              Обнаружены конфликты имён ({conflictCount}). Измените шаблон или
-              правило замены, чтобы избежать совпадений или недопустимых имён.
+            <div role="alert" className="br-alert">
+              <AlertTriangle size={16} strokeWidth={2} className="br-alert-icon" />
+              <span>
+                Обнаружены конфликты имён ({conflictCount}). Измените шаблон или
+                правило замены, чтобы избежать совпадений.
+              </span>
             </div>
           )}
 
-          {/* Preview Table */}
-          <div style={styles.tableContainer}>
+          {/* Responsive Preview List */}
+          <div className="br-preview-list">
             {entries.length === 0 ? (
-              <div style={styles.emptyState}>Нет выбранных файлов для переименования.</div>
+              <div className="br-empty">
+                Нет выбранных файлов для переименования.
+              </div>
             ) : (
-              <table style={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={{ ...styles.th, width: "44px", textAlign: "right" }}>#</th>
-                    <th style={styles.th}>Было</th>
-                    <th style={{ ...styles.th, width: "28px", textAlign: "center" }}>→</th>
-                    <th style={styles.th}>Станет</th>
-                    <th style={{ ...styles.th, width: "110px", textAlign: "right" }}>Статус</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewItems.map((item, idx) => {
-                    const changed = item.original_name !== item.new_name;
-                    const rowBg = item.conflict
-                      ? "color-mix(in srgb, var(--md-sys-color-error-container) 55%, transparent)"
-                      : changed
-                        ? "color-mix(in srgb, var(--md-sys-color-primary-container) 24%, transparent)"
-                        : "transparent";
+              <>
+                <div className="br-preview-head" aria-hidden="true">
+                  <span style={{ textAlign: "right" }}>#</span>
+                  <span>Было</span>
+                  <span />
+                  <span>Станет</span>
+                  <span style={{ textAlign: "right" }}>Статус</span>
+                </div>
 
-                    return (
-                      <tr
-                        key={item.original_path}
-                        style={{
-                          ...styles.tr,
-                          background: rowBg,
-                        }}
+                {previewItems.map((item, idx) => {
+                  const changed = item.original_name !== item.new_name;
+                  const stateClass = item.conflict
+                    ? "is-conflict"
+                    : changed
+                      ? "is-changed"
+                      : "";
+
+                  return (
+                    <div
+                      key={item.original_path}
+                      className={`br-preview-row ${stateClass}`}
+                    >
+                      <span className="br-col-idx">#{startIndex + idx}</span>
+                      <span className="br-col-old">{item.original_name}</span>
+                      <span
+                        className={`br-col-arrow ${stateClass}`}
+                        aria-hidden="true"
                       >
-                        <td
-                          className="mono"
-                          style={{
-                            ...styles.td,
-                            textAlign: "right",
-                            color: "var(--md-sys-color-on-surface-variant)",
-                          }}
-                        >
-                          {startIndex + idx}
-                        </td>
-                        <td
-                          className="mono"
-                          style={{
-                            ...styles.td,
-                            color: "var(--md-sys-color-on-surface-variant)",
-                            wordBreak: "break-all",
-                          }}
-                        >
-                          {item.original_name}
-                        </td>
-                        <td
-                          style={{
-                            ...styles.td,
-                            textAlign: "center",
-                            color: item.conflict
-                              ? "var(--md-sys-color-error)"
-                              : changed
-                                ? "var(--md-sys-color-primary)"
-                                : "var(--md-sys-color-outline)",
-                          }}
-                        >
-                          →
-                        </td>
-                        <td
-                          className="mono"
-                          style={{
-                            ...styles.td,
-                            fontWeight: changed || item.conflict ? 600 : 400,
-                            color: item.conflict
-                              ? "var(--md-sys-color-error)"
-                              : changed
-                                ? "var(--md-sys-color-primary)"
-                                : "var(--md-sys-color-on-surface)",
-                            wordBreak: "break-all",
-                          }}
-                        >
-                          {item.new_name || "(пустое имя)"}
-                        </td>
-                        <td style={{ ...styles.td, textAlign: "right" }}>
-                          {item.conflict ? (
-                            <span style={styles.statusConflict}>Конфликт</span>
-                          ) : changed ? (
-                            <span style={styles.statusChanged}>Изменится</span>
-                          ) : (
-                            <span style={styles.statusSame}>Без изм.</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        <ChevronRight size={15} strokeWidth={2.2} />
+                      </span>
+                      <span className={`br-col-new ${stateClass}`}>
+                        {item.new_name || "(пустое имя)"}
+                      </span>
+                      <span className="br-col-status">
+                        {item.conflict ? (
+                          <span className="br-status-badge br-status-badge--conflict">
+                            <AlertTriangle size={11} strokeWidth={2.4} />
+                            <span>Конфликт</span>
+                          </span>
+                        ) : changed ? (
+                          <span className="br-status-badge br-status-badge--changed">
+                            <Check size={11} strokeWidth={2.4} />
+                            <span>Изменится</span>
+                          </span>
+                        ) : (
+                          <span className="br-status-badge br-status-badge--same">
+                            Без изм.
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </>
             )}
           </div>
-        </div>
-
-        {/* Footer */}
-        <div style={styles.footer}>
-          <button
-            type="button"
-            disabled={applying}
-            onClick={onClose}
-            style={styles.outlinedBtn}
-          >
-            Отмена
-          </button>
-          <button
-            type="button"
-            disabled={!canApply}
-            onClick={handleApply}
-            style={{
-              ...styles.filledBtn,
-              opacity: canApply ? 1 : 0.45,
-              cursor: canApply ? "pointer" : "not-allowed",
-            }}
-          >
-            {applying
-              ? "Переименование…"
-              : `Применить${changedCount > 0 ? ` (${changedCount})` : ""}`}
-          </button>
         </div>
       </div>
     </div>
   );
 }
-
-const styles: Record<string, CSSProperties> = {
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 70,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "14px",
-    background: "color-mix(in srgb, var(--md-sys-color-scrim) 68%, transparent)",
-    backdropFilter: "blur(6px)",
-  },
-  dialog: {
-    width: "100%",
-    maxWidth: "860px",
-    maxHeight: "90dvh",
-    display: "flex",
-    flexDirection: "column",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    borderRadius: "var(--md-sys-shape-corner-xl)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    boxShadow: "var(--md-sys-elevation-3)",
-    overflow: "hidden",
-  },
-  header: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "16px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  titleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: "12px",
-    minWidth: 0,
-  },
-  titleIcon: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "38px",
-    height: "38px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    flexShrink: 0,
-  },
-  titleBlock: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "2px",
-    minWidth: 0,
-  },
-  title: {
-    margin: 0,
-    fontSize: "17px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface)",
-  },
-  subtitle: {
-    fontSize: "12px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  iconBtn: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "36px",
-    height: "36px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-highest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    cursor: "pointer",
-    flexShrink: 0,
-  },
-  body: {
-    flex: "1 1 0",
-    minHeight: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: "12px",
-    padding: "16px 20px",
-    overflowY: "auto",
-  },
-  controlsCard: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "12px",
-    padding: "14px",
-    borderRadius: "var(--md-sys-shape-corner-lg)",
-    background: "var(--md-sys-color-surface-container)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  fieldGroup: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-    minWidth: 0,
-  },
-  fieldLabelRow: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-  },
-  label: {
-    fontSize: "12px",
-    fontWeight: 600,
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  input: {
-    width: "100%",
-    height: "40px",
-    padding: "0 12px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    outline: "none",
-  },
-  numberInput: {
-    width: "110px",
-    height: "38px",
-    padding: "0 12px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    outline: "none",
-  },
-  chipsRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: "6px",
-  },
-  assistChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    padding: "4px 10px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "11.5px",
-    cursor: "pointer",
-  },
-  assistChipToken: {
-    color: "var(--md-sys-color-primary)",
-    fontWeight: 700,
-  },
-  assistChipHint: {
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  twoColGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-    gap: "12px",
-  },
-  toggleChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "5px",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "11.5px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  toggleChipActive: {
-    background: "var(--md-sys-color-secondary-container)",
-    borderColor: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-secondary-container)",
-  },
-  bottomControlsRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "flex-end",
-    gap: "14px",
-  },
-  startIndexWrap: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  },
-  caseGroup: {
-    flex: "1 1 280px",
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  },
-  segmentedRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: "4px",
-    padding: "3px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  segmentedBtn: {
-    flex: "1 1 auto",
-    height: "32px",
-    padding: "0 10px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "none",
-    background: "transparent",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "12px",
-    fontWeight: 600,
-    cursor: "pointer",
-    whiteSpace: "nowrap",
-  },
-  segmentedBtnActive: {
-    background: "var(--md-sys-color-secondary-container)",
-    color: "var(--md-sys-color-on-secondary-container)",
-  },
-  previewToolbar: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-  },
-  previewStats: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: "8px",
-  },
-  previewHeading: {
-    fontSize: "13px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface)",
-  },
-  pillInfo: {
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-secondary-container)",
-    color: "var(--md-sys-color-on-secondary-container)",
-    fontSize: "11.5px",
-    fontWeight: 600,
-  },
-  pillError: {
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-error-container)",
-    color: "var(--md-sys-color-on-error-container)",
-    fontSize: "11.5px",
-    fontWeight: 700,
-  },
-  pillMuted: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  textBtn: {
-    border: "none",
-    background: "transparent",
-    color: "var(--md-sys-color-primary)",
-    fontSize: "12px",
-    fontWeight: 600,
-    cursor: "pointer",
-    padding: "2px 6px",
-  },
-  errorBanner: {
-    padding: "10px 12px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-error-container)",
-    color: "var(--md-sys-color-on-error-container)",
-    border: "1px solid var(--md-sys-color-error)",
-    fontSize: "12.5px",
-  },
-  tableContainer: {
-    flex: "1 1 200px",
-    minHeight: "160px",
-    maxHeight: "340px",
-    overflow: "auto",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-  },
-  table: {
-    width: "100%",
-    borderCollapse: "collapse",
-    fontSize: "12.5px",
-  },
-  th: {
-    position: "sticky",
-    top: 0,
-    zIndex: 1,
-    padding: "8px 10px",
-    textAlign: "left",
-    fontSize: "11.5px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface-variant)",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  tr: {
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  td: {
-    padding: "7px 10px",
-    verticalAlign: "middle",
-  },
-  statusConflict: {
-    display: "inline-block",
-    padding: "2px 8px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-error)",
-    color: "var(--md-sys-color-on-error)",
-    fontSize: "11px",
-    fontWeight: 700,
-  },
-  statusChanged: {
-    display: "inline-block",
-    padding: "2px 8px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    fontSize: "11px",
-    fontWeight: 600,
-  },
-  statusSame: {
-    fontSize: "11px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  emptyState: {
-    padding: "28px 16px",
-    textAlign: "center",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "13px",
-  },
-  footer: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: "10px",
-    padding: "14px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderTop: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  outlinedBtn: {
-    height: "40px",
-    padding: "0 18px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline)",
-    background: "transparent",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  filledBtn: {
-    height: "40px",
-    padding: "0 22px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "none",
-    background: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-primary)",
-    fontSize: "13px",
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-};
 
 export default BatchRenameModal;

@@ -7,8 +7,17 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import {
+  Binary,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownLeft,
+  RotateCcw,
+  Save,
+  Search,
+  X,
+} from "lucide-react";
 import { patch_hex_bytes, read_hex_chunk, search_hex_bytes } from "../api";
-import { CloseIcon, SearchIcon } from "../components/Icons";
 import type { HexBytePatch, HexChunk } from "../types";
 import {
   formatApiError,
@@ -24,7 +33,6 @@ export interface HexEditorModalProps {
 }
 
 const PAGE_SIZE = 512;
-const BYTES_PER_ROW = 16;
 const SEARCH_MAX_HITS = 100;
 
 function toHexByte(val: number): string {
@@ -90,6 +98,23 @@ export function HexEditorModal({
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+
+  // Responsive row width: 8 bytes/row on narrow phone viewports (< 560px), 16 bytes/row on wider screens
+  const [isNarrow, setIsNarrow] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 560 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 559px)");
+    const update = () => setIsNarrow(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const bytesPerRow = isNarrow ? 8 : 16;
+  const midGapIndex = bytesPerRow / 2;
 
   // Pending byte edits: absolute offset -> new u8 value
   const [pendingPatches, setPendingPatches] = useState<Map<number, number>>(
@@ -269,11 +294,11 @@ export function HexEditorModal({
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       commitInlineValue(absOffset, editDraft);
-      moveCellByDelta(absOffset, BYTES_PER_ROW);
+      moveCellByDelta(absOffset, bytesPerRow);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       commitInlineValue(absOffset, editDraft);
-      moveCellByDelta(absOffset, -BYTES_PER_ROW);
+      moveCellByDelta(absOffset, -bytesPerRow);
     }
   };
 
@@ -414,14 +439,14 @@ export function HexEditorModal({
   const rows = useMemo(() => {
     if (!chunk || chunk.bytes.length === 0) return [];
     const result: { rowOffset: number; bytes: number[] }[] = [];
-    for (let i = 0; i < chunk.bytes.length; i += BYTES_PER_ROW) {
+    for (let i = 0; i < chunk.bytes.length; i += bytesPerRow) {
       result.push({
         rowOffset: chunk.offset + i,
-        bytes: chunk.bytes.slice(i, i + BYTES_PER_ROW),
+        bytes: chunk.bytes.slice(i, i + bytesPerRow),
       });
     }
     return result;
-  }, [chunk]);
+  }, [chunk, bytesPerRow]);
 
   const inspectedOffset = hoveredOffset ?? selectedOffset;
   const inspectedDetails = useMemo(() => {
@@ -454,7 +479,8 @@ export function HexEditorModal({
   }, [inspectedOffset, chunk, getEffectiveByte, pendingPatches]);
 
   const rangeStart = chunk ? chunk.offset : 0;
-  const rangeEnd = chunk && chunk.bytes.length > 0 ? chunk.offset + chunk.bytes.length - 1 : 0;
+  const rangeEnd =
+    chunk && chunk.bytes.length > 0 ? chunk.offset + chunk.bytes.length - 1 : 0;
 
   return (
     <div
@@ -466,27 +492,34 @@ export function HexEditorModal({
       <style>{HEX_EDITOR_STYLES}</style>
 
       <div className="md3-hex-shell">
-        {/* Header */}
+        {/* Top App Bar */}
         <header className="md3-hex-header">
-          <div className="md3-hex-title-area">
-            <div className="md3-hex-title-row">
-              <h2 className="md3-hex-title" title={fileName}>
-                {fileName}
-              </h2>
-              <span className="md3-hex-badge md3-hex-badge--primary mono">HEX</span>
-              {pendingPatches.size > 0 && (
-                <span className="md3-hex-badge md3-hex-badge--dirty">
-                  Патчей: {pendingPatches.size}
-                </span>
-              )}
+          <div className="md3-hex-header-start">
+            <div className="md3-hex-avatar" aria-hidden="true">
+              <Binary size={20} strokeWidth={2} />
             </div>
-            <div className="md3-hex-subtitle mono" title={path}>
-              <span>{path}</span>
-              {chunk && (
-                <span className="md3-hex-total">
-                  {formatBytes(totalSize)} ({totalSize.toLocaleString("ru-RU")} Б)
+            <div className="md3-hex-title-area">
+              <div className="md3-hex-title-row">
+                <h2 className="md3-hex-title" title={fileName}>
+                  {fileName}
+                </h2>
+                <span className="md3-hex-badge md3-hex-badge--primary md3-hex-mono">
+                  HEX · {bytesPerRow}Б
                 </span>
-              )}
+                {pendingPatches.size > 0 && (
+                  <span className="md3-hex-badge md3-hex-badge--dirty md3-hex-mono">
+                    {pendingPatches.size}
+                  </span>
+                )}
+              </div>
+              <div className="md3-hex-subtitle md3-hex-mono" title={path}>
+                <span className="md3-hex-path">{path}</span>
+                {chunk && (
+                  <span className="md3-hex-total">
+                    {formatBytes(totalSize)}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -494,7 +527,9 @@ export function HexEditorModal({
             {pendingPatches.size > 0 && (
               <button
                 type="button"
-                className="md3-hex-outlined-btn"
+                className="md3-hex-icon-btn"
+                title="Сбросить несохранённые патчи"
+                aria-label="Сбросить патчи"
                 disabled={saving}
                 onClick={() => {
                   setPendingPatches(new Map());
@@ -502,7 +537,7 @@ export function HexEditorModal({
                   onNotify("info", "Несохранённые патчи сброшены");
                 }}
               >
-                Сбросить
+                <RotateCcw size={18} strokeWidth={2} />
               </button>
             )}
             <button
@@ -510,10 +545,12 @@ export function HexEditorModal({
               className="md3-hex-filled-btn"
               disabled={saving || pendingPatches.size === 0}
               onClick={() => void handleSavePatches()}
+              title="Сохранить патчи (Ctrl+S)"
             >
-              {saving
-                ? "Сохранение…"
-                : `Сохранить патчи (${pendingPatches.size})`}
+              <Save size={16} strokeWidth={2} />
+              <span className="md3-hex-save-label">
+                {saving ? "Сохранение…" : `Сохранить (${pendingPatches.size})`}
+              </span>
             </button>
             <button
               type="button"
@@ -523,7 +560,7 @@ export function HexEditorModal({
               disabled={saving}
               onClick={requestClose}
             >
-              <CloseIcon size={18} />
+              <X size={20} strokeWidth={2} />
             </button>
           </div>
         </header>
@@ -559,14 +596,12 @@ export function HexEditorModal({
           <div className="md3-hex-toolbar-row">
             {/* Jump to Offset */}
             <form className="md3-hex-jump-form" onSubmit={handleJumpSubmit}>
-              <label className="md3-hex-label" htmlFor="md3-hex-offset-input">
-                Смещение:
-              </label>
               <input
                 id="md3-hex-offset-input"
                 type="text"
-                className="md3-hex-input md3-hex-input--sm mono"
-                placeholder="0x0 или 256"
+                className="md3-hex-input md3-hex-input--sm md3-hex-mono"
+                aria-label="Перейти к смещению"
+                placeholder="0x0 / 256"
                 value={jumpInput}
                 onChange={(e) => setJumpInput(e.target.value)}
               />
@@ -574,8 +609,10 @@ export function HexEditorModal({
                 type="submit"
                 className="md3-hex-tonal-btn"
                 disabled={loading || totalSize === 0}
+                title="Перейти к смещению"
               >
-                Перейти
+                <CornerDownLeft size={15} strokeWidth={2} />
+                <span className="md3-hex-btn-text-hide-xs">Перейти</span>
               </button>
             </form>
 
@@ -583,34 +620,41 @@ export function HexEditorModal({
             <div className="md3-hex-pagination">
               <button
                 type="button"
-                className="md3-hex-tonal-btn"
+                className="md3-hex-icon-btn md3-hex-icon-btn--tonal"
                 disabled={!canPrev || loading}
                 onClick={() => void loadChunk(Math.max(0, pageOffset - PAGE_SIZE))}
+                aria-label="Предыдущая страница"
+                title="Предыдущие 512 Б"
               >
-                ← Пред.
+                <ChevronLeft size={18} strokeWidth={2} />
               </button>
-              <span className="md3-hex-page-info mono">
-                Стр. {currentPageIndex + 1} / {totalPages}
+              <span className="md3-hex-page-info md3-hex-mono">
+                {currentPageIndex + 1}/{totalPages}
                 {chunk && chunk.bytes.length > 0 && (
-                  <>
+                  <span className="md3-hex-page-range">
                     {" "}
-                    · 0x{toHexOffset(rangeStart)}–0x{toHexOffset(rangeEnd)}
-                  </>
+                    · 0x{toHexOffset(rangeStart)}–{toHexOffset(rangeEnd)}
+                  </span>
                 )}
               </span>
               <button
                 type="button"
-                className="md3-hex-tonal-btn"
+                className="md3-hex-icon-btn md3-hex-icon-btn--tonal"
                 disabled={!canNext || loading}
                 onClick={() => void loadChunk(pageOffset + PAGE_SIZE)}
+                aria-label="Следующая страница"
+                title="Следующие 512 Б"
               >
-                След. →
+                <ChevronRight size={18} strokeWidth={2} />
               </button>
             </div>
           </div>
 
           {/* Search Row */}
-          <form className="md3-hex-search-row" onSubmit={(e) => void handleSearchSubmit(e)}>
+          <form
+            className="md3-hex-search-row"
+            onSubmit={(e) => void handleSearchSubmit(e)}
+          >
             <div className="md3-hex-segmented" role="group" aria-label="Режим поиска">
               <button
                 type="button"
@@ -630,11 +674,11 @@ export function HexEditorModal({
 
             <input
               type="text"
-              className="md3-hex-input mono"
+              className="md3-hex-input md3-hex-mono"
               placeholder={
                 searchIsHex
-                  ? "Поиск байтов, напр. 50 4B 03 04 или 7F454C46"
-                  : "Поиск ASCII строки, напр. AndroidManifest"
+                  ? "50 4B 03 04 / 7F454C46"
+                  : "ASCII строка…"
               }
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -644,9 +688,12 @@ export function HexEditorModal({
               type="submit"
               className="md3-hex-tonal-btn"
               disabled={searching || !searchQuery.trim()}
+              aria-label="Найти в файле"
             >
-              <SearchIcon size={14} />
-              <span>{searching ? "Поиск…" : "Найти"}</span>
+              <Search size={15} strokeWidth={2} />
+              <span className="md3-hex-btn-text-hide-xs">
+                {searching ? "Поиск…" : "Найти"}
+              </span>
             </button>
 
             {searchHits !== null && (
@@ -660,7 +707,7 @@ export function HexEditorModal({
                   setHighlightOffset(null);
                 }}
               >
-                <CloseIcon size={15} />
+                <X size={16} strokeWidth={2} />
               </button>
             )}
           </form>
@@ -670,7 +717,7 @@ export function HexEditorModal({
             <div className="md3-hex-hits-bar">
               <span className="md3-hex-hits-label">
                 {searchHits.length > 0
-                  ? `Совпадения (${searchHits.length}${
+                  ? `Найдено (${searchHits.length}${
                       searchHits.length >= SEARCH_MAX_HITS ? "+" : ""
                     }):`
                   : "Совпадений не найдено"}
@@ -683,7 +730,7 @@ export function HexEditorModal({
                       <button
                         key={hitOffset}
                         type="button"
-                        className={`md3-hex-hit-chip mono ${
+                        className={`md3-hex-hit-chip md3-hex-mono ${
                           isActive ? "is-active" : ""
                         }`}
                         onClick={() => void jumpToAbsoluteOffset(hitOffset)}
@@ -698,7 +745,7 @@ export function HexEditorModal({
           )}
         </section>
 
-        {/* Main 16-Byte Grid */}
+        {/* Main Responsive Grid (8 bytes/row on < 560px, 16 bytes/row on >= 560px) */}
         <main className="md3-hex-body">
           {loading && (
             <div className="md3-hex-state">
@@ -727,24 +774,33 @@ export function HexEditorModal({
           )}
 
           {!loading && !loadError && chunk && chunk.bytes.length > 0 && (
-            <div className="md3-hex-grid-scroll mono">
+            <div
+              className={`md3-hex-grid-scroll md3-hex-mono ${
+                isNarrow ? "is-narrow" : "is-wide"
+              }`}
+            >
               <div className="md3-hex-grid">
                 {/* Column Header */}
-                <div className="md3-hex-row md3-hex-row--head" aria-hidden="true">
+                <div
+                  className="md3-hex-row md3-hex-row--head"
+                  aria-hidden="true"
+                >
                   <div className="md3-hex-offset-col">OFFSET</div>
                   <div className="md3-hex-bytes-col">
-                    {Array.from({ length: BYTES_PER_ROW }, (_, i) => (
+                    {Array.from({ length: bytesPerRow }, (_, i) => (
                       <span
                         key={i}
                         className={`md3-hex-col-hdr ${
-                          i === 8 ? "md3-hex-mid-gap" : ""
+                          i === midGapIndex ? "md3-hex-mid-gap" : ""
                         }`}
                       >
                         {toHexByte(i)}
                       </span>
                     ))}
                   </div>
-                  <div className="md3-hex-ascii-col md3-hex-ascii-hdr">ASCII</div>
+                  <div className="md3-hex-ascii-col md3-hex-ascii-hdr">
+                    ASCII
+                  </div>
                 </div>
 
                 {/* Data Rows */}
@@ -754,16 +810,16 @@ export function HexEditorModal({
                       {toHexOffset(row.rowOffset)}
                     </div>
 
-                    {/* 16 Hex Byte Cells */}
+                    {/* Hex Byte Cells (8 or 16) */}
                     <div className="md3-hex-bytes-col">
-                      {Array.from({ length: BYTES_PER_ROW }, (_, colIdx) => {
+                      {Array.from({ length: bytesPerRow }, (_, colIdx) => {
                         const hasByte = colIdx < row.bytes.length;
                         if (!hasByte) {
                           return (
                             <span
                               key={colIdx}
                               className={`md3-hex-byte md3-hex-byte--empty ${
-                                colIdx === 8 ? "md3-hex-mid-gap" : ""
+                                colIdx === midGapIndex ? "md3-hex-mid-gap" : ""
                               }`}
                             />
                           );
@@ -783,7 +839,7 @@ export function HexEditorModal({
 
                         const cellClass = [
                           "md3-hex-byte",
-                          colIdx === 8 ? "md3-hex-mid-gap" : "",
+                          colIdx === midGapIndex ? "md3-hex-mid-gap" : "",
                           isModified ? "is-modified" : "",
                           isHighlighted ? "is-hit" : "",
                           isSelected ? "is-selected" : "",
@@ -801,8 +857,8 @@ export function HexEditorModal({
                               type="text"
                               inputMode="text"
                               maxLength={2}
-                              className={`md3-hex-byte-input mono ${
-                                colIdx === 8 ? "md3-hex-mid-gap" : ""
+                              className={`md3-hex-byte-input md3-hex-mono ${
+                                colIdx === midGapIndex ? "md3-hex-mid-gap" : ""
                               }`}
                               aria-label={`Редактировать байт 0x${toHexOffset(absOffset)}`}
                               value={editDraft}
@@ -842,7 +898,7 @@ export function HexEditorModal({
                       })}
                     </div>
 
-                    {/* Synced ASCII Column */}
+                    {/* Synced ASCII Column (8 or 16 chars) */}
                     <div className="md3-hex-ascii-col">
                       {row.bytes.map((diskByte, colIdx) => {
                         const absOffset = row.rowOffset + colIdx;
@@ -886,12 +942,11 @@ export function HexEditorModal({
         </main>
 
         {/* Bottom Byte Inspector Status Bar */}
-        <footer className="md3-hex-statusbar mono">
+        <footer className="md3-hex-statusbar md3-hex-mono">
           {inspectedDetails ? (
             <div className="md3-hex-inspector">
               <span>
-                Offset: <strong>0x{toHexOffset(inspectedDetails.offset)}</strong> (
-                {inspectedDetails.offset})
+                Off: <strong>0x{toHexOffset(inspectedDetails.offset)}</strong>
               </span>
               <span>
                 HEX: <strong>0x{inspectedDetails.hex}</strong>
@@ -907,12 +962,12 @@ export function HexEditorModal({
               </span>
               {inspectedDetails.u16Le !== null && (
                 <span>
-                  u16 LE: <strong>{inspectedDetails.u16Le}</strong>
+                  u16: <strong>{inspectedDetails.u16Le}</strong>
                 </span>
               )}
               {inspectedDetails.u32Le !== null && (
                 <span>
-                  u32 LE: <strong>{inspectedDetails.u32Le}</strong>
+                  u32: <strong>{inspectedDetails.u32Le}</strong>
                 </span>
               )}
               {inspectedDetails.isModified && (
@@ -921,8 +976,7 @@ export function HexEditorModal({
             </div>
           ) : (
             <span>
-              Нажмите на любой байт для редактирования (2 hex-цифры · Enter/Tab — следующий
-              байт · 512 Б на страницу)
+              Нажмите на байт для правки · 512 Б/стр. · {bytesPerRow} Б/строку
             </span>
           )}
         </footer>
@@ -940,33 +994,62 @@ const HEX_EDITOR_STYLES = `
   display: flex;
   align-items: stretch;
   justify-content: center;
+  font-family: var(--font-sans);
+}
+
+.md3-hex-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .md3-hex-shell {
   width: 100%;
+  max-width: 100vw;
   height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
   overflow: hidden;
 }
 
 .md3-hex-header {
   flex-shrink: 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
-  background: var(--md-sys-color-surface-container-high);
+  gap: 10px;
+  min-height: 58px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.md3-hex-header-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.md3-hex-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .md3-hex-title-area {
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -975,14 +1058,14 @@ const HEX_EDITOR_STYLES = `
 .md3-hex-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .md3-hex-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--md-sys-color-on-surface);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -992,30 +1075,31 @@ const HEX_EDITOR_STYLES = `
 .md3-hex-subtitle {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 11px;
   color: var(--md-sys-color-on-surface-variant);
   overflow: hidden;
 }
 
-.md3-hex-subtitle > span:first-child {
+.md3-hex-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .md3-hex-total {
   flex-shrink: 0;
-  color: var(--md-sys-color-on-surface);
-  opacity: 0.85;
+  color: var(--md-sys-color-on-surface-variant);
 }
 
 .md3-hex-badge {
   flex-shrink: 0;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--md-sys-shape-corner-full);
   font-size: 10.5px;
   font-weight: 700;
+  line-height: 1.3;
 }
 
 .md3-hex-badge--primary {
@@ -1030,9 +1114,9 @@ const HEX_EDITOR_STYLES = `
 
 .md3-hex-header-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .md3-hex-tonal-btn,
@@ -1042,14 +1126,17 @@ const HEX_EDITOR_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
   border-radius: var(--md-sys-shape-corner-full);
-  font-size: 12px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: filter 0.14s ease, background-color 0.14s ease;
 }
 
@@ -1078,13 +1165,21 @@ const HEX_EDITOR_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
   border: none;
-  border-radius: var(--md-sys-shape-corner-sm);
+  border-radius: var(--md-sys-shape-corner-full);
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.md3-hex-icon-btn--tonal {
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
 }
 
 .md3-hex-icon-btn:hover:not(:disabled) {
@@ -1096,7 +1191,7 @@ const HEX_EDITOR_STYLES = `
 .md3-hex-outlined-btn:hover:not(:disabled),
 .md3-hex-filled-btn:hover:not(:disabled),
 .md3-hex-danger-btn:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
 }
 
 .md3-hex-tonal-btn:disabled,
@@ -1125,6 +1220,7 @@ const HEX_EDITOR_STYLES = `
 
 .md3-hex-banner-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1135,8 +1231,8 @@ const HEX_EDITOR_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px;
-  background: var(--md-sys-color-surface-container);
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container-low);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 
@@ -1145,27 +1241,24 @@ const HEX_EDITOR_STYLES = `
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .md3-hex-jump-form {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.md3-hex-label {
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
-  font-weight: 600;
+  min-width: 0;
+  flex: 1 1 140px;
 }
 
 .md3-hex-input {
-  flex: 1 1 160px;
-  min-width: 120px;
-  height: 32px;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
   padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-sm);
+  border-radius: var(--md-sys-shape-corner-md);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface);
@@ -1174,8 +1267,7 @@ const HEX_EDITOR_STYLES = `
 }
 
 .md3-hex-input--sm {
-  flex: 0 1 130px;
-  width: 124px;
+  max-width: 140px;
 }
 
 .md3-hex-input:focus {
@@ -1184,21 +1276,22 @@ const HEX_EDITOR_STYLES = `
 
 .md3-hex-pagination {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .md3-hex-page-info {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
 }
 
 .md3-hex-search-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .md3-hex-segmented {
@@ -1206,15 +1299,17 @@ const HEX_EDITOR_STYLES = `
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   overflow: hidden;
-  background: var(--md-sys-color-surface-container-low);
+  background: var(--md-sys-color-surface-container);
+  flex-shrink: 0;
 }
 
 .md3-hex-seg-btn {
-  height: 30px;
-  padding: 0 12px;
+  min-height: 34px;
+  padding: 0 11px;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
@@ -1244,13 +1339,14 @@ const HEX_EDITOR_STYLES = `
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  min-width: 0;
   padding-bottom: 2px;
 }
 
 .md3-hex-hit-chip {
   flex-shrink: 0;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-high);
@@ -1274,6 +1370,7 @@ const HEX_EDITOR_STYLES = `
 .md3-hex-body {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface-container-lowest);
@@ -1313,6 +1410,7 @@ const HEX_EDITOR_STYLES = `
 .md3-hex-grid-scroll {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
   padding: 8px 14px 14px;
 }
@@ -1355,7 +1453,7 @@ const HEX_EDITOR_STYLES = `
   width: 78px;
   font-size: 12.5px;
   color: var(--md-sys-color-primary);
-  opacity: 0.85;
+  opacity: 0.9;
   user-select: none;
 }
 
@@ -1388,7 +1486,7 @@ const HEX_EDITOR_STYLES = `
   align-items: center;
   justify-content: center;
   width: 26px;
-  height: 24px;
+  height: 26px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--md-sys-shape-corner-xs);
@@ -1438,7 +1536,7 @@ const HEX_EDITOR_STYLES = `
 
 .md3-hex-byte-input {
   width: 26px;
-  height: 24px;
+  height: 26px;
   padding: 0;
   text-align: center;
   border-radius: var(--md-sys-shape-corner-xs);
@@ -1468,7 +1566,7 @@ const HEX_EDITOR_STYLES = `
   align-items: center;
   justify-content: center;
   width: 11px;
-  height: 22px;
+  height: 24px;
   border-radius: 3px;
   font-size: 12.5px;
   color: var(--md-sys-color-on-surface);
@@ -1504,21 +1602,104 @@ const HEX_EDITOR_STYLES = `
   opacity: 1;
 }
 
+/* Narrow Phone Mode (< 560px): 8 bytes per row fitting 390px edge-to-edge with zero horizontal scroll */
+.md3-hex-grid-scroll.is-narrow {
+  padding: 6px 6px 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-grid {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 86px;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 4px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-row--head {
+  padding: 6px 4px;
+  font-size: 10px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-offset-col {
+  width: 56px;
+  font-size: 10.5px;
+  letter-spacing: -0.02em;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-bytes-col {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-mid-gap {
+  margin-left: 0;
+  position: relative;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-col-hdr {
+  width: 100%;
+  font-size: 10px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-byte {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  font-size: 11px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-byte-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  font-size: 11px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-ascii-col {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  width: 86px;
+  padding-left: 6px;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-ascii-hdr {
+  display: flex;
+  align-items: center;
+}
+
+.md3-hex-grid-scroll.is-narrow .md3-hex-ascii-char {
+  width: 100%;
+  height: 26px;
+  font-size: 11px;
+}
+
 /* Status Bar / Byte Inspector */
 .md3-hex-statusbar {
   flex-shrink: 0;
-  padding: 7px 14px;
+  padding: 8px 12px;
   background: var(--md-sys-color-surface-container);
   border-top: 1px solid var(--md-sys-color-outline-variant);
   color: var(--md-sys-color-on-surface-variant);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .md3-hex-inspector {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 4px 12px;
 }
 
 .md3-hex-inspector strong {
@@ -1531,6 +1712,59 @@ const HEX_EDITOR_STYLES = `
   background: var(--md-sys-color-tertiary-container);
   color: var(--md-sys-color-on-tertiary-container);
   font-weight: 700;
+}
+
+@media (max-width: 680px) {
+  .md3-hex-header {
+    padding: 6px 8px 6px 12px;
+    gap: 6px;
+  }
+
+  .md3-hex-avatar {
+    width: 34px;
+    height: 34px;
+  }
+
+  .md3-hex-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .md3-hex-filled-btn,
+  .md3-hex-tonal-btn,
+  .md3-hex-outlined-btn,
+  .md3-hex-danger-btn {
+    min-height: 40px;
+    padding: 0 12px;
+  }
+
+  .md3-hex-toolbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .md3-hex-input {
+    height: 40px;
+  }
+
+  .md3-hex-seg-btn {
+    min-height: 38px;
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .md3-hex-page-range {
+    display: none;
+  }
+
+  .md3-hex-btn-text-hide-xs {
+    display: none;
+  }
+
+  .md3-hex-save-label {
+    font-size: 12px;
+  }
 }
 `;
 

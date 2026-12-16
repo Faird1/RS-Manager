@@ -1,4 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Languages,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  X,
+} from "lucide-react";
 import { list_arsc_strings, update_arsc_strings } from "../api";
 import type { ArscStringEntry, ArscUpdateItem } from "../types";
 import { formatApiError } from "../utils/format";
@@ -126,7 +136,11 @@ export function ArscTranslatorTab({
     [filteredEntries, visibleLimit],
   );
 
-  const handleEditValue = (poolIndex: number, originalValue: string, nextValue: string) => {
+  const handleEditValue = (
+    poolIndex: number,
+    originalValue: string,
+    nextValue: string,
+  ) => {
     setEdits((prev) => {
       if (nextValue === originalValue) {
         const copy = { ...prev };
@@ -183,50 +197,73 @@ export function ArscTranslatorTab({
       {/* Top Filter & Save Bar */}
       <section className="apks-card apks-card--compact">
         <div className="apks-arsc-controls">
-          <input
-            type="text"
-            className="apks-input"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setVisibleLimit(PAGE_STEP);
-            }}
-            placeholder="Поиск по ключу, тексту или 0x7f..."
-          />
+          <div className="apks-search-wrap">
+            <span className="apks-search-icon" aria-hidden="true">
+              <Search size={15} />
+            </span>
+            <input
+              type="text"
+              className="apks-input"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setVisibleLimit(PAGE_STEP);
+              }}
+              placeholder="Поиск по ключу, тексту или 0x7f..."
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="apks-search-clear"
+                onClick={() => {
+                  setSearchQuery("");
+                  setVisibleLimit(PAGE_STEP);
+                }}
+                aria-label="Очистить поиск"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
 
-          <select
-            className="apks-select"
-            value={localeFilter}
-            onChange={(e) => {
-              setLocaleFilter(e.target.value);
-              setVisibleLimit(PAGE_STEP);
-            }}
-            aria-label="Фильтр локали"
-          >
-            <option value="">Все локали ({entries.length})</option>
-            {availableLocales.map(([loc, count]) => (
-              <option key={loc} value={loc}>
-                {loc} ({count})
-              </option>
-            ))}
-          </select>
+          <div className="apks-arsc-filter-row">
+            <select
+              className="apks-select"
+              value={localeFilter}
+              onChange={(e) => {
+                setLocaleFilter(e.target.value);
+                setVisibleLimit(PAGE_STEP);
+              }}
+              aria-label="Фильтр локали"
+            >
+              <option value="">Все локали ({entries.length})</option>
+              {availableLocales.map(([loc, count]) => (
+                <option key={loc} value={loc}>
+                  {loc} ({count})
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            className={`apks-chip ${onlyDirty ? "is-selected" : ""}`}
-            onClick={() => setOnlyDirty((v) => !v)}
-          >
-            Изменённые ({dirtyCount})
-          </button>
+            <button
+              type="button"
+              className={`apks-chip ${onlyDirty ? "is-selected" : ""}`}
+              onClick={() => setOnlyDirty((v) => !v)}
+            >
+              {onlyDirty && <Check size={13} />}
+              <span>Изменённые ({dirtyCount})</span>
+            </button>
 
-          <button
-            type="button"
-            className="apks-btn-outlined"
-            disabled={loading}
-            onClick={() => void loadStrings({ keepEdits: true })}
-          >
-            Обновить
-          </button>
+            <button
+              type="button"
+              className="apks-btn-outlined apks-btn-xs"
+              disabled={loading}
+              onClick={() => void loadStrings({ keepEdits: true })}
+              title="Обновить таблицу строк"
+            >
+              <RefreshCw size={14} />
+              <span>Обновить</span>
+            </button>
+          </div>
         </div>
 
         {/* Quick Locale Chips */}
@@ -237,7 +274,8 @@ export function ArscTranslatorTab({
               className={`apks-chip ${localeFilter === "" ? "is-selected" : ""}`}
               onClick={() => setLocaleFilter("")}
             >
-              Все
+              {localeFilter === "" && <Check size={13} />}
+              <span>Все</span>
             </button>
             {availableLocales.slice(0, 14).map(([loc, count]) => (
               <button
@@ -248,7 +286,10 @@ export function ArscTranslatorTab({
                 }`}
                 onClick={() => setLocaleFilter(loc)}
               >
-                {loc} · {count}
+                {localeFilter === loc && <Check size={13} />}
+                <span>
+                  {loc} · {count}
+                </span>
               </button>
             ))}
           </div>
@@ -257,8 +298,8 @@ export function ArscTranslatorTab({
         {/* Save Bar */}
         <div className="apks-arsc-savebar">
           <div className="apks-row-gap">
-            <span className="apks-muted-text">
-              Показано {visibleEntries.length} из {filteredEntries.length}
+            <span className="apks-muted-text mono">
+              {visibleEntries.length} / {filteredEntries.length}
             </span>
             {dirtyCount > 0 && (
               <>
@@ -271,7 +312,8 @@ export function ArscTranslatorTab({
                   disabled={saving}
                   onClick={() => setEdits({})}
                 >
-                  Отменить всё
+                  <RotateCcw size={13} />
+                  <span>Отменить</span>
                 </button>
               </>
             )}
@@ -296,9 +338,12 @@ export function ArscTranslatorTab({
               disabled={dirtyCount === 0 || saving || loading}
               onClick={() => void handleSave()}
             >
-              {saving
-                ? "Сохранение ARSC..."
-                : `Сохранить в resources.arsc${dirtyCount > 0 ? ` (${dirtyCount})` : ""}`}
+              <Save size={15} />
+              <span>
+                {saving
+                  ? "Сохранение..."
+                  : `Сохранить ARSC${dirtyCount > 0 ? ` (${dirtyCount})` : ""}`}
+              </span>
             </button>
           </div>
         </div>
@@ -308,12 +353,17 @@ export function ArscTranslatorTab({
       {loading ? (
         <div className="apks-state-box">
           <div className="apks-spinner" />
-          <div className="apks-state-title">Загрузка таблицы строк resources.arsc...</div>
+          <div className="apks-state-title">
+            Загрузка таблицы строк resources.arsc...
+          </div>
         </div>
       ) : error ? (
         <div className="apks-state-box">
           <div className="apks-error-banner">
-            <strong>Не удалось прочитать resources.arsc</strong>
+            <div className="apks-error-title">
+              <AlertCircle size={16} />
+              <span>Не удалось прочитать resources.arsc</span>
+            </div>
             <div>{error}</div>
           </div>
           <button
@@ -321,11 +371,13 @@ export function ArscTranslatorTab({
             className="apks-btn-tonal"
             onClick={() => void loadStrings()}
           >
-            Повторить
+            <RefreshCw size={15} />
+            <span>Повторить</span>
           </button>
         </div>
       ) : filteredEntries.length === 0 ? (
         <div className="apks-state-box">
+          <Languages size={28} className="apks-card-title-icon" />
           <div className="apks-state-title">Строки не найдены</div>
           <div className="apks-state-sub">
             Попробуйте сбросить фильтр локали или изменить поисковый запрос.
@@ -360,7 +412,8 @@ export function ArscTranslatorTab({
                       className="apks-btn-text apks-btn-xs"
                       onClick={() => handleResetSingle(entry.pool_index)}
                     >
-                      Вернуть исходное
+                      <RotateCcw size={13} />
+                      <span>Вернуть</span>
                     </button>
                   )}
                 </div>

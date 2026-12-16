@@ -1,238 +1,172 @@
 import { useEffect, useRef, useState } from "react";
-import { pluralizeRu } from "../utils/format";
 import {
-  CopyIcon,
-  MoveIcon,
-  NewFileIcon,
-  NewFolderIcon,
-  RenameIcon,
-  TrashIcon,
-} from "./Icons";
+  ArrowLeftRight,
+  CheckSquare,
+  Copy,
+  CornerLeftUp,
+  FileArchive,
+  FileDiff,
+  FilePlus,
+  FolderInput,
+  FolderPlus,
+  Info,
+  Link2,
+  ListOrdered,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 
 export interface BottomToolbarProps {
   selectedCount: number;
   activePaneLabel: string;
   targetPanePath: string;
+  canGoUp: boolean;
   busy: boolean;
-  onCopy: () => void;
-  onMove: () => void;
+  onGoUp: () => void;
+  onSyncToOpposite: () => void;
   onCreateDir: () => void;
   onCreateFile: () => void;
   onCreateSymlink: () => void;
+  onOpenSortFilter: () => void;
+  onToggleSelectAll: () => void;
+  onCopy: () => void;
+  onMove: () => void;
+  onDelete: () => void;
+  onCreateArchive: () => void;
   onRename: () => void;
   onBatchRename: () => void;
-  onCreateArchive: () => void;
   onProperties: () => void;
-  onDelete: () => void;
+  onDiffSelected: () => void;
+  onClearSelection: () => void;
 }
 
-const MD3_TOOLBAR_STYLE_ID = "md3-bottom-toolbar-styles";
+const RS_TOOLBAR_STYLE_ID = "rs-bottom-toolbar-styles";
 
-const MD3_TOOLBAR_CSS = `
-.md3-bottom-bar {
+const RS_TOOLBAR_CSS = `
+.rs-bottom-cell {
   position: relative;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px max(8px, env(safe-area-inset-bottom));
-  background: var(--md-sys-color-surface-container);
-  color: var(--md-sys-color-on-surface);
-  border-top: 1px solid var(--md-sys-color-outline-variant);
-  z-index: 25;
-}
-.md3-bottom-bar--has-selection {
-  background: color-mix(in srgb, var(--md-sys-color-primary-container) 16%, var(--md-sys-color-surface-container));
-}
-.md3-bottom-context {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   min-width: 0;
-  font-size: 12px;
-}
-.md3-bottom-left-meta {
+  width: 100%;
+  height: 100%;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.md3-bottom-pane-tag {
-  flex-shrink: 0;
-  padding: 2px 8px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 11px;
-  font-weight: 600;
-}
-.md3-bottom-sel-badge {
-  flex-shrink: 0;
-  padding: 2px 9px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-.md3-bottom-hint {
-  color: var(--md-sys-color-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.md3-bottom-target {
-  color: var(--md-sys-color-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  max-width: 48%;
-}
-.md3-bottom-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.md3-bottom-actions {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding: 2px 0;
-}
-.md3-bottom-actions::-webkit-scrollbar {
-  display: none;
-}
-.md3-bar-btn {
-  flex-shrink: 0;
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: var(--md-sys-shape-corner-full);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-low);
-  color: var(--md-sys-color-on-surface);
-  font-size: 12.5px;
+}
+.md3-bottom-action.is-primary {
+  color: var(--md-sys-color-primary);
   font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
-.md3-bar-btn:hover:not(:disabled) {
-  background: var(--md-sys-color-surface-container-high);
-  border-color: var(--md-sys-color-outline);
+.md3-bottom-action.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
 }
-.md3-bar-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
+.md3-bottom-action.is-danger {
+  color: var(--md-sys-color-error);
+  font-weight: 600;
 }
-.md3-bar-btn--primary {
-  background: var(--md-sys-color-primary-container);
-  border-color: transparent;
-  color: var(--md-sys-color-on-primary-container);
+.md3-bottom-action.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
 }
-.md3-bar-btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-on-primary-container) 10%, var(--md-sys-color-primary-container));
-}
-.md3-bar-btn--tonal {
+.md3-bottom-action.is-open {
   background: var(--md-sys-color-secondary-container);
-  border-color: transparent;
   color: var(--md-sys-color-on-secondary-container);
 }
-.md3-bar-btn--tonal:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+.md3-bottom-action-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.md3-bar-btn--danger {
-  background: var(--md-sys-color-error-container);
-  border-color: transparent;
-  color: var(--md-sys-color-on-error-container);
-}
-.md3-bar-btn--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-error) 22%, var(--md-sys-color-error-container));
-}
-.md3-create-wrap {
-  position: relative;
-  flex-shrink: 0;
-}
-.md3-fab-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: var(--md-sys-elevation-1);
-  transition: filter 0.14s ease, transform 0.1s ease;
-}
-.md3-fab-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-.md3-fab-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-.md3-fab-btn:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-.md3-create-menu {
+.rs-bottom-popover {
   position: absolute;
-  right: 0;
   bottom: calc(100% + 8px);
-  min-width: 190px;
+  min-width: 188px;
+  max-width: calc(100vw - 16px);
   padding: 6px;
   border-radius: var(--md-sys-shape-corner-lg);
   background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
   border: 1px solid var(--md-sys-color-outline-variant);
   box-shadow: var(--md-sys-elevation-3);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  z-index: 40;
+  z-index: 45;
+  animation: rs-popover-up 0.14s cubic-bezier(0.2, 0, 0, 1);
 }
-.md3-create-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.rs-bottom-popover--center {
+  left: 50%;
+  transform: translateX(-50%);
+  animation-name: rs-popover-up-center;
+}
+.rs-bottom-popover--right {
+  right: 2px;
+}
+@keyframes rs-popover-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes rs-popover-up-center {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.rs-bottom-popover-item {
   width: 100%;
-  min-height: 42px;
+  min-height: 40px;
   padding: 0 12px;
   border: none;
   border-radius: var(--md-sys-shape-corner-md);
   background: transparent;
   color: var(--md-sys-color-on-surface);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.12s ease;
 }
-.md3-create-menu-item:hover {
-  background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+.rs-bottom-popover-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 9%, transparent);
+}
+.rs-bottom-popover-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.rs-bottom-popover-item--subtle {
+  color: var(--md-sys-color-on-surface-variant);
+}
+.rs-bottom-popover-divider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--md-sys-color-outline-variant);
 }
 `;
 
 function ensureToolbarStyles() {
   if (typeof document === "undefined") return;
-  if (document.getElementById(MD3_TOOLBAR_STYLE_ID)) return;
+  if (document.getElementById(RS_TOOLBAR_STYLE_ID)) return;
   const style = document.createElement("style");
-  style.id = MD3_TOOLBAR_STYLE_ID;
-  style.textContent = MD3_TOOLBAR_CSS;
+  style.id = RS_TOOLBAR_STYLE_ID;
+  style.textContent = RS_TOOLBAR_CSS;
   document.head.appendChild(style);
 }
 
@@ -240,38 +174,50 @@ export function BottomToolbar({
   selectedCount,
   activePaneLabel,
   targetPanePath,
+  canGoUp,
   busy,
-  onCopy,
-  onMove,
+  onGoUp,
+  onSyncToOpposite,
   onCreateDir,
   onCreateFile,
   onCreateSymlink,
+  onOpenSortFilter,
+  onToggleSelectAll,
+  onCopy,
+  onMove,
+  onDelete,
+  onCreateArchive,
   onRename,
   onBatchRename,
-  onCreateArchive,
   onProperties,
-  onDelete,
+  onDiffSelected,
+  onClearSelection,
 }: BottomToolbarProps) {
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const [openMenu, setOpenMenu] = useState<"create" | "more" | null>(null);
+  const barRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     ensureToolbarStyles();
   }, []);
 
+  const hasSelection = selectedCount > 0;
+
+  // Close popover when switching between browse and selection modes
   useEffect(() => {
-    if (!createMenuOpen) return;
+    setOpenMenu(null);
+  }, [hasSelection]);
+
+  // Dismiss popover on outside click or Escape
+  useEffect(() => {
+    if (!openMenu) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (
-        menuWrapRef.current &&
-        !menuWrapRef.current.contains(e.target as Node)
-      ) {
-        setCreateMenuOpen(false);
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setCreateMenuOpen(false);
+        setOpenMenu(null);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
@@ -280,216 +226,296 @@ export function BottomToolbar({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [createMenuOpen]);
+  }, [openMenu]);
 
-  const hasSelection = selectedCount > 0;
   const canTransfer = hasSelection && Boolean(targetPanePath) && !busy;
   const canSingle = selectedCount === 1 && !busy;
-  const canMulti = hasSelection && !busy;
 
   return (
     <footer
-      className={`md3-bottom-bar ${
-        hasSelection ? "md3-bottom-bar--has-selection" : ""
-      }`}
+      ref={barRef}
+      data-testid="bottom-bar"
+      className={`md3-bottom-bar ${hasSelection ? "is-contextual is-selection" : ""}`}
       aria-label="Нижняя панель действий"
     >
-      <div className="md3-bottom-context">
-        <div className="md3-bottom-left-meta">
-          <span className="md3-bottom-pane-tag">{activePaneLabel}</span>
-          {hasSelection ? (
-            <span className="md3-bottom-sel-badge">
-              Выбрано:{" "}
-              {pluralizeRu(selectedCount, "объект", "объекта", "объектов")}
-            </span>
-          ) : (
-            <span className="md3-bottom-hint">
-              Выберите файлы или нажмите «+»
-            </span>
-          )}
-        </div>
-
-        <span
-          className="md3-bottom-target mono"
-          title={targetPanePath || "—"}
-        >
-          → {targetPanePath || "—"}
-        </span>
-      </div>
-
-      <div className="md3-bottom-row">
-        <div className="md3-bottom-actions" role="toolbar" aria-label="Операции с файлами">
+      {!hasSelection ? (
+        <>
+          {/* 1. Up */}
           <button
             type="button"
-            className={`md3-bar-btn ${canTransfer ? "md3-bar-btn--primary" : ""}`}
-            disabled={!canTransfer}
-            onClick={onCopy}
-            title="Копировать выбранное в другую панель"
+            className="md3-bottom-action"
+            disabled={!canGoUp || busy}
+            title={`На уровень вверх (${activePaneLabel})`}
+            aria-label="На уровень вверх"
+            onClick={onGoUp}
           >
-            <CopyIcon size={16} />
-            <span>Копировать</span>
+            <CornerLeftUp size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Вверх</span>
           </button>
 
+          {/* 2. Sync to opposite */}
           <button
             type="button"
-            className={`md3-bar-btn ${canTransfer ? "md3-bar-btn--primary" : ""}`}
-            disabled={!canTransfer}
-            onClick={onMove}
-            title="Переместить выбранное в другую панель"
+            className="md3-bottom-action"
+            disabled={!targetPanePath || busy}
+            title={
+              targetPanePath
+                ? `Открыть путь противоположной панели: ${targetPanePath}`
+                : "Синхронизировать панели"
+            }
+            aria-label="Синхронизировать панель"
+            onClick={onSyncToOpposite}
           >
-            <MoveIcon size={16} />
-            <span>Переместить</span>
+            <ArrowLeftRight size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Синхр.</span>
           </button>
 
-          <button
-            type="button"
-            className={`md3-bar-btn ${canSingle ? "md3-bar-btn--tonal" : ""}`}
-            disabled={!canSingle}
-            onClick={onRename}
-            title="Переименовать"
-          >
-            <RenameIcon size={16} />
-            <span>Имя</span>
-          </button>
+          {/* 3. Create (upward MD3 popover) */}
+          <div className="rs-bottom-cell">
+            {openMenu === "create" && (
+              <div
+                className="rs-bottom-popover rs-bottom-popover--center"
+                role="menu"
+                aria-label="Создать объект"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onCreateDir();
+                  }}
+                >
+                  <FolderPlus size={17} style={{ color: "var(--rs-folder)" }} />
+                  <span>Папка</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onCreateFile();
+                  }}
+                >
+                  <FilePlus size={17} style={{ color: "var(--md-sys-color-primary)" }} />
+                  <span>Файл</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onCreateSymlink();
+                  }}
+                >
+                  <Link2 size={17} style={{ color: "var(--md-sys-color-tertiary)" }} />
+                  <span>Симлинк</span>
+                </button>
+              </div>
+            )}
 
-          <button
-            type="button"
-            className={`md3-bar-btn ${canMulti ? "md3-bar-btn--tonal" : ""}`}
-            disabled={!canMulti}
-            onClick={onBatchRename}
-            title="Пакетное переименование"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 7h10M4 12h7M4 17h10M17 7v10m-2.5-2.5L17 17l2.5-2.5"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>Пакетно</span>
-          </button>
-
-          <button
-            type="button"
-            className={`md3-bar-btn ${canMulti ? "md3-bar-btn--tonal" : ""}`}
-            disabled={!canMulti}
-            onClick={onCreateArchive}
-            title="Упаковать выбранное в архив"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="1.75" />
-              <path d="M12 4v16M10 8h2M12 11h2M10 14h2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-            <span>Архив</span>
-          </button>
-
-          <button
-            type="button"
-            className={`md3-bar-btn ${canSingle ? "md3-bar-btn--tonal" : ""}`}
-            disabled={!canSingle}
-            onClick={onProperties}
-            title="Свойства, хеши и права доступа"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.75" />
-              <path d="M12 10.5v5M12 7.8v.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-            <span>Свойства</span>
-          </button>
-
-          <button
-            type="button"
-            className={`md3-bar-btn ${canMulti ? "md3-bar-btn--danger" : ""}`}
-            disabled={!canMulti}
-            onClick={onDelete}
-            title="Удалить выбранное"
-          >
-            <TrashIcon size={16} />
-            <span>Удалить</span>
-          </button>
-        </div>
-
-        {/* MD3 Quick-Create (+) FAB Menu */}
-        <div className="md3-create-wrap" ref={menuWrapRef}>
-          {createMenuOpen && (
-            <div
-              className="md3-create-menu"
-              role="menu"
-              aria-label="Создать объект"
+            <button
+              type="button"
+              className={`md3-bottom-action is-primary ${
+                openMenu === "create" ? "is-open" : ""
+              }`}
+              disabled={busy}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === "create"}
+              title="Создать папку, файл или симлинк"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "create" ? null : "create"))
+              }
             >
-              <button
-                type="button"
-                role="menuitem"
-                className="md3-create-menu-item"
-                onClick={() => {
-                  setCreateMenuOpen(false);
-                  onCreateDir();
-                }}
-              >
-                <NewFolderIcon size={18} />
-                <span>Папка</span>
-              </button>
+              <Plus size={19} strokeWidth={2.3} />
+              <span className="md3-bottom-action-label">Создать</span>
+            </button>
+          </div>
 
-              <button
-                type="button"
-                role="menuitem"
-                className="md3-create-menu-item"
-                onClick={() => {
-                  setCreateMenuOpen(false);
-                  onCreateFile();
-                }}
-              >
-                <NewFileIcon size={18} />
-                <span>Файл</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                className="md3-create-menu-item"
-                onClick={() => {
-                  setCreateMenuOpen(false);
-                  onCreateSymlink();
-                }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M10 14a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 1 0-5.66-5.66L11.4 6.9M14 10a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 0 0 5.66 5.66l1.4-1.4"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <span>Симлинк</span>
-              </button>
-            </div>
-          )}
-
+          {/* 4. Sort & Filter */}
           <button
             type="button"
-            className="md3-fab-btn"
+            className="md3-bottom-action"
             disabled={busy}
-            aria-haspopup="menu"
-            aria-expanded={createMenuOpen}
-            aria-label="Создать папку, файл или симлинк"
-            title="Создать..."
-            onClick={() => setCreateMenuOpen((open) => !open)}
+            title="Сортировка и фильтр"
+            aria-label="Сортировка и фильтр"
+            onClick={onOpenSortFilter}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M12 5v14M5 12h14"
-                stroke="currentColor"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span>Создать</span>
+            <SlidersHorizontal size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Сорт.</span>
           </button>
-        </div>
-      </div>
+
+          {/* 5. Select All */}
+          <button
+            type="button"
+            className="md3-bottom-action"
+            disabled={busy}
+            title="Выбрать все элементы в активной панели"
+            aria-label="Выбрать всё"
+            onClick={onToggleSelectAll}
+          >
+            <CheckSquare size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Выбор</span>
+          </button>
+        </>
+      ) : (
+        <>
+          {/* 1. Copy -> */}
+          <button
+            type="button"
+            className="md3-bottom-action is-primary"
+            disabled={!canTransfer}
+            title={
+              targetPanePath
+                ? `Копировать (${selectedCount}) → ${targetPanePath}`
+                : "Копировать в противоположную панель"
+            }
+            aria-label="Копировать"
+            onClick={onCopy}
+          >
+            <Copy size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Копир. →</span>
+          </button>
+
+          {/* 2. Move -> */}
+          <button
+            type="button"
+            className="md3-bottom-action is-primary"
+            disabled={!canTransfer}
+            title={
+              targetPanePath
+                ? `Переместить (${selectedCount}) → ${targetPanePath}`
+                : "Переместить в противоположную панель"
+            }
+            aria-label="Переместить"
+            onClick={onMove}
+          >
+            <FolderInput size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Перем. →</span>
+          </button>
+
+          {/* 3. Delete */}
+          <button
+            type="button"
+            className="md3-bottom-action is-danger"
+            disabled={busy}
+            title={`Удалить выбранные (${selectedCount})`}
+            aria-label="Удалить"
+            onClick={onDelete}
+          >
+            <Trash2 size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Удалить</span>
+          </button>
+
+          {/* 4. Archive */}
+          <button
+            type="button"
+            className="md3-bottom-action"
+            disabled={busy}
+            title="Упаковать выбранное в архив"
+            aria-label="Создать архив"
+            onClick={onCreateArchive}
+          >
+            <FileArchive size={18} strokeWidth={2} />
+            <span className="md3-bottom-action-label">Архив</span>
+          </button>
+
+          {/* 5. More (upward MD3 popover) */}
+          <div className="rs-bottom-cell">
+            {openMenu === "more" && (
+              <div
+                className="rs-bottom-popover rs-bottom-popover--right"
+                role="menu"
+                aria-label="Дополнительные действия"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  disabled={!canSingle}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onRename();
+                  }}
+                >
+                  <Pencil size={16} />
+                  <span>Переименовать</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  disabled={busy}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onBatchRename();
+                  }}
+                >
+                  <ListOrdered size={16} />
+                  <span>Пакетно</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  disabled={!canSingle}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onProperties();
+                  }}
+                >
+                  <Info size={16} />
+                  <span>Свойства</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item"
+                  disabled={busy}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onDiffSelected();
+                  }}
+                >
+                  <FileDiff size={16} />
+                  <span>Сравнить</span>
+                </button>
+                <div className="rs-bottom-popover-divider" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="rs-bottom-popover-item rs-bottom-popover-item--subtle"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onClearSelection();
+                  }}
+                >
+                  <XCircle size={16} />
+                  <span>Снять выбор</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`md3-bottom-action ${openMenu === "more" ? "is-open" : ""}`}
+              disabled={busy}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === "more"}
+              title="Ещё действия"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "more" ? null : "more"))
+              }
+            >
+              <MoreHorizontal size={18} strokeWidth={2} />
+              <span className="md3-bottom-action-label">Ещё</span>
+            </button>
+          </div>
+        </>
+      )}
     </footer>
   );
 }

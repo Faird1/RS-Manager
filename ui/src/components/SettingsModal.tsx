@@ -1,16 +1,32 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+import {
+  BadgeCheck,
+  Bug,
+  Check,
+  Monitor,
+  Moon,
+  Palette,
+  ShieldAlert,
+  Sun,
+  X,
+} from "lucide-react";
+import {
+  MD3_SEED_LIST,
+  computeMd3Tokens,
+} from "../theme/md3DynamicTheme";
 import type { ThemeMode, ThemeSeed } from "../types";
-import { CloseIcon } from "./Icons";
 
 export interface SettingsModalProps {
   open: boolean;
   themeMode: ThemeMode;
   themeSeed: ThemeSeed;
   rootMode: boolean;
+  debugToolsEnabled?: boolean;
   onClose: () => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangeThemeSeed: (seed: ThemeSeed) => void;
   onToggleRootMode: (enabled: boolean) => void;
+  onToggleDebugTools?: (enabled: boolean) => void;
 }
 
 const THEME_MODES: { id: ThemeMode; label: string }[] = [
@@ -19,62 +35,10 @@ const THEME_MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "Системная" },
 ];
 
-const THEME_SEEDS: { id: ThemeSeed; label: string }[] = [
-  { id: "indigo", label: "Индиго" },
-  { id: "emerald", label: "Изумруд" },
-  { id: "violet", label: "Фиолет" },
-  { id: "amber", label: "Янтарь" },
-  { id: "ocean", label: "Океан" },
-];
-
-function CheckIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="m5.5 12.5 4.2 4.2 8.8-9.2"
-        stroke="currentColor"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function PaletteHeaderIcon() {
-  return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 3.5a8.5 8.5 0 1 0 0 17h1.4a2.1 2.1 0 0 0 1.5-3.6 1.8 1.8 0 0 1 1.3-3.1h1.3A3.5 3.5 0 0 0 21 10.3C21 6.4 17 3.5 12 3.5Z"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinejoin="round"
-      />
-      <circle cx="8" cy="10.5" r="1.2" fill="currentColor" />
-      <circle cx="11.5" cy="7.8" r="1.2" fill="currentColor" />
-      <circle cx="15.5" cy="9.5" r="1.2" fill="currentColor" />
-    </svg>
-  );
-}
-
-function VerifiedOpenSourceIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="m12 2.8 2.2 2.1 3-.2 1.1 2.8 2.6 1.6-.6 3 .6 3-2.6 1.6-1.1 2.8-3-.2L12 21.2l-2.2-2.1-3 .2-1.1-2.8-2.6-1.6.6-3-.6-3 2.6-1.6 1.1-2.8 3 .2L12 2.8Z"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinejoin="round"
-      />
-      <path
-        d="m8.8 12.2 2.2 2.2 4.4-4.6"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+function ThemeModeSmallIcon({ mode }: { mode: ThemeMode }) {
+  if (mode === "light") return <Sun size={14} strokeWidth={2} aria-hidden="true" />;
+  if (mode === "dark") return <Moon size={14} strokeWidth={2} aria-hidden="true" />;
+  return <Monitor size={14} strokeWidth={2} aria-hidden="true" />;
 }
 
 function resolveEffectiveTheme(mode: ThemeMode): "dark" | "light" {
@@ -94,10 +58,12 @@ export function SettingsModal({
   themeMode,
   themeSeed,
   rootMode,
+  debugToolsEnabled = false,
   onClose,
   onChangeThemeMode,
   onChangeThemeSeed,
   onToggleRootMode,
+  onToggleDebugTools,
 }: SettingsModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -110,9 +76,22 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   const effectiveTheme = resolveEffectiveTheme(themeMode);
+
+  const seedSwatches = useMemo(
+    () =>
+      MD3_SEED_LIST.map((seed) => {
+        const tokens = computeMd3Tokens(effectiveTheme, seed.id);
+        return {
+          ...seed,
+          primary: tokens["--md-sys-color-primary"],
+          tertiary: tokens["--md-sys-color-tertiary"],
+        };
+      }),
+    [effectiveTheme],
+  );
+
+  if (!open) return null;
 
   return (
     <div
@@ -122,6 +101,7 @@ export function SettingsModal({
     >
       <div
         className="md3-dialog"
+        data-testid="settings-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="rs-settings-dialog-title"
@@ -130,14 +110,14 @@ export function SettingsModal({
         <div className="md3-dialog__header">
           <div className="md3-dialog__title-row">
             <span className="md3-dialog__icon" aria-hidden="true">
-              <PaletteHeaderIcon />
+              <Palette size={19} strokeWidth={2} />
             </span>
             <div>
               <h2 id="rs-settings-dialog-title" className="md3-dialog__title">
                 Настройки
               </h2>
               <p className="md3-dialog__subtitle">
-                Оформление Material You и системные параметры
+                Material You и системные параметры
               </p>
             </div>
           </div>
@@ -149,7 +129,7 @@ export function SettingsModal({
             aria-label="Закрыть настройки"
             title="Закрыть"
           >
-            <CloseIcon size={18} />
+            <X size={18} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 
@@ -173,7 +153,11 @@ export function SettingsModal({
                     className={`md3-segmented-btn ${selected ? "is-selected" : ""}`}
                     onClick={() => onChangeThemeMode(item.id)}
                   >
-                    {selected && <CheckIcon size={15} />}
+                    {selected ? (
+                      <Check size={14} strokeWidth={2.4} aria-hidden="true" />
+                    ) : (
+                      <ThemeModeSmallIcon mode={item.id} />
+                    )}
                     <span>{item.label}</span>
                   </button>
                 );
@@ -181,18 +165,18 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* Material You 5-Seed Palette Picker */}
+          {/* Material You HCT Seed Swatches */}
           <section className="md3-settings-section">
             <span className="md3-settings-label">
-              Цветовая палитра Material You
+              Цветовая палитра Material You (HCT)
             </span>
             <div
               className="md3-seed-grid"
               role="radiogroup"
               aria-label="Выбор акцента Material You"
             >
-              {THEME_SEEDS.map((seed) => {
-                const selected = themeSeed === seed.id;
+              {seedSwatches.map((seed) => {
+                const selected = (themeSeed as string) === seed.id;
                 return (
                   <button
                     key={seed.id}
@@ -200,17 +184,18 @@ export function SettingsModal({
                     role="radio"
                     aria-checked={selected}
                     className={`md3-seed-item ${selected ? "is-selected" : ""}`}
-                    onClick={() => onChangeThemeSeed(seed.id)}
-                    title={`Палитра: ${seed.label}`}
+                    onClick={() => onChangeThemeSeed(seed.id as ThemeSeed)}
+                    title={`Палитра: ${seed.label} (${seed.hex})`}
                   >
                     <span
                       className="md3-seed-swatch"
-                      data-theme={effectiveTheme}
-                      data-seed={seed.id}
+                      style={{
+                        background: `linear-gradient(135deg, ${seed.primary} 0%, ${seed.primary} 52%, ${seed.tertiary} 52%, ${seed.tertiary} 100%)`,
+                      }}
                     >
                       {selected && (
                         <span className="md3-seed-check" aria-hidden="true">
-                          <CheckIcon size={13} />
+                          <Check size={12} strokeWidth={2.8} />
                         </span>
                       )}
                     </span>
@@ -221,18 +206,27 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* Root Mode Toggle */}
+          {/* System & Developer Toggles */}
           <section className="md3-settings-section">
-            <span className="md3-settings-label">Система и права</span>
+            <span className="md3-settings-label">Система и отладка</span>
+
             <div className="md3-settings-switch-card">
-              <div>
-                <div className="md3-settings-label">
-                  Режим суперпользователя (Root / su)
+              <div className="md3-settings-switch-lead">
+                <span
+                  className="md3-settings-switch-icon md3-settings-switch-icon--danger"
+                  aria-hidden="true"
+                >
+                  <ShieldAlert size={17} strokeWidth={2} />
+                </span>
+                <div>
+                  <div className="md3-settings-label">
+                    Режим суперпользователя (Root / su)
+                  </div>
+                  <p className="md3-settings-hint">
+                    Выполнять операции терминала и системные команды с правами
+                    root при наличии su
+                  </p>
                 </div>
-                <p className="md3-settings-hint">
-                  Запускать команды терминала и системные операции с правами
-                  root при наличии su
-                </p>
               </div>
               <button
                 type="button"
@@ -245,12 +239,40 @@ export function SettingsModal({
                 <span className="md3-switch__thumb" />
               </button>
             </div>
+
+            <div className="md3-settings-switch-card">
+              <div className="md3-settings-switch-lead">
+                <span className="md3-settings-switch-icon" aria-hidden="true">
+                  <Bug size={17} strokeWidth={2} />
+                </span>
+                <div>
+                  <div className="md3-settings-label">
+                    Eruda DevTools (Отладка на телефоне)
+                  </div>
+                  <p className="md3-settings-hint">
+                    Встроенная мобильная консоль, DOM-инспектор и лог ошибок
+                    прямо в приложении
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={debugToolsEnabled}
+                aria-label="Eruda DevTools (Отладка на телефоне)"
+                disabled={!onToggleDebugTools}
+                className={`md3-switch ${debugToolsEnabled ? "is-checked" : ""}`}
+                onClick={() => onToggleDebugTools?.(!debugToolsEnabled)}
+              >
+                <span className="md3-switch__thumb" />
+              </button>
+            </div>
           </section>
 
           {/* 100% Free / Open Source Badge */}
           <div className="md3-foss-badge">
             <span className="md3-foss-badge__icon" aria-hidden="true">
-              <VerifiedOpenSourceIcon />
+              <BadgeCheck size={19} strokeWidth={2} />
             </span>
             <div>
               <p className="md3-foss-badge__title">
@@ -258,8 +280,7 @@ export function SettingsModal({
               </p>
               <p className="md3-foss-badge__desc">
                 APK Studio, AXML/ARSC-редактор, DEX/Smali, HEX-редактор, SQLite,
-                Diff, сетевые диски и Wi-Fi обмен доступны без подписок и
-                ограничений.
+                Diff, сетевые диски и Wi-Fi обмен доступны без ограничений.
               </p>
             </div>
           </div>

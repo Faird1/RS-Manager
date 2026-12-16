@@ -1,10 +1,24 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-} from "react";
+  AlertTriangle,
+  Binary,
+  Check,
+  ChevronRight,
+  File,
+  FileArchive,
+  FileCode2,
+  FileCog,
+  FileText,
+  Folder,
+  Image as ImageIcon,
+  Link2,
+  Package,
+  Regex,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { search_entries } from "../api";
 import type { SearchHit, SearchQuery } from "../types";
 import {
@@ -13,8 +27,8 @@ import {
   formatDate,
   getFileCategory,
   pluralizeRu,
+  type FileCategory,
 } from "../utils/format";
-import { CloseIcon, EntryIcon, SearchIcon } from "./Icons";
 
 export interface SearchModalProps {
   open: boolean;
@@ -93,6 +107,599 @@ function validateHexInput(raw: string): string | null {
   return null;
 }
 
+function renderHitCategoryIcon(
+  category: FileCategory,
+  isSymlink?: boolean,
+  extension?: string | null,
+) {
+  if (isSymlink) return <Link2 size={17} strokeWidth={2} />;
+  const ext = (extension || "").toLowerCase().replace(/^\./, "");
+  if (ext === "apk" || ext === "aab") {
+    return <Package size={17} strokeWidth={2} />;
+  }
+  switch (category) {
+    case "folder":
+      return <Folder size={17} strokeWidth={2} />;
+    case "archive":
+      return <FileArchive size={17} strokeWidth={2} />;
+    case "code":
+      return <FileCode2 size={17} strokeWidth={2} />;
+    case "config":
+      return <FileCog size={17} strokeWidth={2} />;
+    case "image":
+      return <ImageIcon size={17} strokeWidth={2} />;
+    case "binary":
+      return <Binary size={17} strokeWidth={2} />;
+    case "text":
+      return <FileText size={17} strokeWidth={2} />;
+    default:
+      return <File size={17} strokeWidth={2} />;
+  }
+}
+
+const STYLE_ID = "rs-search-modal-md3";
+
+const MODAL_CSS = `
+.srch-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 58%, transparent);
+  backdrop-filter: blur(4px);
+}
+.srch-dialog {
+  width: 100%;
+  max-width: 880px;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  border-radius: var(--md-sys-shape-corner-xl);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  overflow: hidden;
+}
+.srch-topbar {
+  flex-shrink: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(6px + env(safe-area-inset-top)) 12px 6px 8px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.srch-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.srch-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.srch-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+  color: var(--md-sys-color-on-surface);
+}
+.srch-title-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  flex-shrink: 0;
+}
+.srch-title-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.srch-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.srch-subtitle {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.srch-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.srch-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.srch-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.srch-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.srch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.srch-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.srch-size-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 112px;
+  gap: 10px;
+}
+.srch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.srch-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.srch-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.srch-input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  outline: none;
+}
+.srch-input:focus {
+  border-color: var(--md-sys-color-primary);
+}
+.srch-input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.72;
+}
+.srch-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.srch-toggle-chip.is-active {
+  background: var(--md-sys-color-secondary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.srch-size-combo {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.srch-size-num {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  outline: none;
+}
+.srch-size-num:focus {
+  border-color: var(--md-sys-color-primary);
+}
+.srch-select {
+  height: 38px;
+  padding: 0 8px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.srch-unit-select {
+  width: 62px;
+  flex-shrink: 0;
+}
+.srch-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+.srch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.srch-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.srch-filter-chip.is-active {
+  background: var(--md-sys-color-secondary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.srch-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.srch-text-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
+}
+.srch-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.srch-results-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.srch-results-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+.srch-results-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.srch-count-badge {
+  padding: 2px 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.srch-time-badge {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.srch-results-list {
+  flex: 1 1 200px;
+  min-height: 160px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--md-sys-shape-corner-lg);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+.srch-empty {
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+}
+.srch-hit-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.srch-hit-row:hover {
+  background: var(--md-sys-color-surface-container);
+  border-color: var(--md-sys-color-outline);
+}
+.srch-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.srch-hit-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.srch-hit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-primary);
+  flex-shrink: 0;
+}
+.srch-hit-icon--folder {
+  color: var(--rs-folder, var(--md-sys-color-primary));
+}
+.srch-hit-icon--apk {
+  color: var(--rs-apk, var(--md-sys-color-tertiary));
+}
+.srch-hit-icon--archive {
+  color: var(--rs-archive, var(--md-sys-color-secondary));
+}
+.srch-hit-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.srch-hit-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.srch-hit-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.srch-hit-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.srch-hit-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.srch-hit-size {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+.srch-hit-date {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.srch-hit-chevron {
+  color: var(--md-sys-color-on-surface-variant);
+  flex-shrink: 0;
+}
+.srch-snippet {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  overflow: hidden;
+}
+.srch-line-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--md-sys-shape-corner-xs);
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.srch-snippet-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.srch-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.srch-advanced-toggle.is-open {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  border-color: var(--md-sys-color-outline);
+}
+
+@media (max-width: 639px) {
+  .srch-backdrop {
+    padding: 0;
+  }
+  .srch-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: var(--md-sys-color-surface);
+  }
+  .srch-title-badge {
+    display: none;
+  }
+  .srch-body {
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+  .srch-card {
+    padding: 12px;
+  }
+  .srch-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .srch-size-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .srch-size-grid > :last-child {
+    grid-column: 1 / -1;
+  }
+  .srch-hit-date {
+    display: none;
+  }
+}
+`;
+
+function ensureModalStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = MODAL_CSS;
+  document.head.appendChild(style);
+}
+
 export function SearchModal({
   open,
   rootPath,
@@ -112,6 +719,7 @@ export function SearchModal({
   const [includeHidden, setIncludeHidden] = useState(false);
   const [includeArchives, setIncludeArchives] = useState(false);
   const [maxResults, setMaxResults] = useState<number>(250);
+  const [showAdvanced, setShowAdvanced] = useState(true);
 
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -122,6 +730,10 @@ export function SearchModal({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const reqSeqRef = useRef(0);
   const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    ensureModalStyles();
+  }, []);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -150,6 +762,14 @@ export function SearchModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const activeAdvancedCount =
+    (contentQuery.trim() ? 1 : 0) +
+    (hexQuery.trim() ? 1 : 0) +
+    (minSizeVal.trim() ? 1 : 0) +
+    (maxSizeVal.trim() ? 1 : 0) +
+    (includeHidden ? 1 : 0) +
+    (includeArchives ? 1 : 0);
 
   const handleReset = () => {
     setSearchRoot(rootPath);
@@ -223,6 +843,9 @@ export function SearchModal({
       setHits(results);
       setHasSearched(true);
       setElapsedMs(Math.round(performance.now() - started));
+      if (results.length > 0 && window.innerWidth < 640) {
+        setShowAdvanced(false);
+      }
       if (results.length === 0) {
         onNotify("info", "Ничего не найдено по заданным критериям");
       }
@@ -253,57 +876,53 @@ export function SearchModal({
       role="dialog"
       aria-modal="true"
       aria-label="Поиск файлов и содержимого"
-      style={styles.backdrop}
+      className="srch-backdrop"
       onClick={onClose}
     >
-      <div style={styles.dialog} onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
-        <div style={styles.header}>
-          <div style={styles.titleRow}>
-            <span style={styles.titleIcon}>
-              <SearchIcon size={18} />
+      <div className="srch-dialog" onClick={(e) => e.stopPropagation()}>
+        {/* 48px MD3 Full-Screen Dialog Top App Bar */}
+        <header className="srch-topbar">
+          <div className="srch-topbar-left">
+            <button
+              type="button"
+              aria-label="Закрыть"
+              onClick={onClose}
+              className="srch-icon-btn"
+            >
+              <X size={20} strokeWidth={2} />
+            </button>
+            <span className="srch-title-badge" aria-hidden="true">
+              <Search size={17} strokeWidth={2} />
             </span>
-            <div style={styles.titleBlock}>
-              <h2 style={styles.title}>Расширенный поиск</h2>
-              <span className="mono" style={styles.subtitle}>
-                {searchRoot || rootPath}
-              </span>
+            <div className="srch-title-block">
+              <h2 className="srch-title">Поиск</h2>
+              <span className="srch-subtitle">{searchRoot || rootPath}</span>
             </div>
           </div>
+
           <button
-            type="button"
-            aria-label="Закрыть"
-            onClick={onClose}
-            style={styles.iconBtn}
+            type="submit"
+            form="rs-search-form"
+            disabled={searching}
+            className="srch-primary-btn"
           >
-            <CloseIcon size={18} />
+            <Search size={15} strokeWidth={2.2} />
+            <span>{searching ? "Поиск…" : "Найти"}</span>
           </button>
-        </div>
+        </header>
 
-        {/* Body */}
-        <div style={styles.body}>
-          <form onSubmit={handleSearch} style={styles.formCard}>
-            {/* Root + Name Pattern */}
-            <div style={styles.twoColGrid}>
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-root-input" style={styles.label}>
-                  Где искать
-                </label>
-                <input
-                  id="search-root-input"
-                  type="text"
-                  className="mono"
-                  value={searchRoot}
-                  disabled={searching}
-                  onChange={(e) => setSearchRoot(e.target.value)}
-                  placeholder="/storage/emulated/0"
-                  style={styles.input}
-                />
-              </div>
-
-              <div style={styles.fieldGroup}>
-                <div style={styles.labelRow}>
-                  <label htmlFor="search-name-input" style={styles.label}>
+        {/* Scrollable Body */}
+        <div className="srch-body">
+          <form
+            id="rs-search-form"
+            onSubmit={(e) => void handleSearch(e)}
+            className="srch-card"
+          >
+            {/* Primary Name + Root */}
+            <div className="srch-two-col">
+              <div className="srch-field">
+                <div className="srch-field-head">
+                  <label htmlFor="search-name-input" className="srch-label">
                     Имя файла / маска
                   </label>
                   <button
@@ -312,12 +931,9 @@ export function SearchModal({
                     aria-checked={useRegex}
                     disabled={searching}
                     onClick={() => setUseRegex((v) => !v)}
-                    style={{
-                      ...styles.toggleChip,
-                      ...(useRegex ? styles.toggleChipActive : {}),
-                    }}
+                    className={`srch-toggle-chip ${useRegex ? "is-active" : ""}`}
                   >
-                    <span className="mono">.*</span>
+                    <Regex size={13} strokeWidth={2} />
                     <span>Regex</span>
                   </button>
                 </div>
@@ -325,737 +941,347 @@ export function SearchModal({
                   id="search-name-input"
                   ref={nameInputRef}
                   type="text"
-                  className="mono"
                   value={namePattern}
                   disabled={searching}
                   onChange={(e) => setNamePattern(e.target.value)}
-                  placeholder={useRegex ? "Например: ^classes\\d*\\.dex$" : "Например: *.xml, *.apk, manifest"}
-                  style={styles.input}
+                  placeholder={
+                    useRegex
+                      ? "^classes\\d*\\.dex$"
+                      : "*.xml, *.apk, manifest"
+                  }
+                  className="srch-input"
                 />
               </div>
-            </div>
 
-            {/* Content & HEX queries */}
-            <div style={styles.twoColGrid}>
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-content-input" style={styles.label}>
-                  Текст внутри файлов
+              <div className="srch-field">
+                <label htmlFor="search-root-input" className="srch-label">
+                  Где искать
                 </label>
                 <input
-                  id="search-content-input"
+                  id="search-root-input"
                   type="text"
-                  className="mono"
-                  value={contentQuery}
+                  value={searchRoot}
                   disabled={searching}
-                  onChange={(e) => setContentQuery(e.target.value)}
-                  placeholder="Строка или фрагмент кода…"
-                  style={styles.input}
-                />
-              </div>
-
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-hex-input" style={styles.label}>
-                  HEX-последовательность байт
-                </label>
-                <input
-                  id="search-hex-input"
-                  type="text"
-                  className="mono"
-                  value={hexQuery}
-                  disabled={searching}
-                  onChange={(e) => setHexQuery(e.target.value)}
-                  placeholder="Например: 50 4B 03 04 или 6465780A"
-                  style={styles.input}
+                  onChange={(e) => setSearchRoot(e.target.value)}
+                  placeholder="/storage/emulated/0"
+                  className="srch-input"
                 />
               </div>
             </div>
 
-            {/* Size bounds & Max Results */}
-            <div style={styles.sizeRow}>
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-min-size" style={styles.label}>
-                  Мин. размер
-                </label>
-                <div style={styles.sizeInputCombo}>
-                  <input
-                    id="search-min-size"
-                    type="number"
-                    min={0}
-                    step="any"
-                    className="mono"
-                    value={minSizeVal}
-                    disabled={searching}
-                    onChange={(e) => setMinSizeVal(e.target.value)}
-                    placeholder="0"
-                    style={styles.sizeNumInput}
-                  />
-                  <select
-                    aria-label="Единица минимального размера"
-                    value={minSizeUnit}
-                    disabled={searching}
-                    onChange={(e) => setMinSizeUnit(e.target.value as SizeUnit)}
-                    style={styles.unitSelect}
-                  >
-                    {SIZE_UNIT_LABELS.map((u) => (
-                      <option key={u.value} value={u.value}>
-                        {u.label}
-                      </option>
-                    ))}
-                  </select>
+            {showAdvanced && (
+              <>
+                {/* Content & HEX queries */}
+                <div className="srch-two-col">
+                  <div className="srch-field">
+                    <label
+                      htmlFor="search-content-input"
+                      className="srch-label"
+                    >
+                      Текст внутри файлов
+                    </label>
+                    <input
+                      id="search-content-input"
+                      type="text"
+                      value={contentQuery}
+                      disabled={searching}
+                      onChange={(e) => setContentQuery(e.target.value)}
+                      placeholder="Строка или фрагмент кода…"
+                      className="srch-input"
+                    />
+                  </div>
+
+                  <div className="srch-field">
+                    <label htmlFor="search-hex-input" className="srch-label">
+                      HEX-последовательность байт
+                    </label>
+                    <input
+                      id="search-hex-input"
+                      type="text"
+                      value={hexQuery}
+                      disabled={searching}
+                      onChange={(e) => setHexQuery(e.target.value)}
+                      placeholder="50 4B 03 04 или 6465780A"
+                      className="srch-input"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-max-size" style={styles.label}>
-                  Макс. размер
-                </label>
-                <div style={styles.sizeInputCombo}>
-                  <input
-                    id="search-max-size"
-                    type="number"
-                    min={0}
-                    step="any"
-                    className="mono"
-                    value={maxSizeVal}
-                    disabled={searching}
-                    onChange={(e) => setMaxSizeVal(e.target.value)}
-                    placeholder="∞"
-                    style={styles.sizeNumInput}
-                  />
-                  <select
-                    aria-label="Единица максимального размера"
-                    value={maxSizeUnit}
-                    disabled={searching}
-                    onChange={(e) => setMaxSizeUnit(e.target.value as SizeUnit)}
-                    style={styles.unitSelect}
-                  >
-                    {SIZE_UNIT_LABELS.map((u) => (
-                      <option key={u.value} value={u.value}>
-                        {u.label}
-                      </option>
-                    ))}
-                  </select>
+                {/* Size bounds & Max Results */}
+                <div className="srch-size-grid">
+                  <div className="srch-field">
+                    <label htmlFor="search-min-size" className="srch-label">
+                      Мин. размер
+                    </label>
+                    <div className="srch-size-combo">
+                      <input
+                        id="search-min-size"
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={minSizeVal}
+                        disabled={searching}
+                        onChange={(e) => setMinSizeVal(e.target.value)}
+                        placeholder="0"
+                        className="srch-size-num"
+                      />
+                      <select
+                        aria-label="Единица минимального размера"
+                        value={minSizeUnit}
+                        disabled={searching}
+                        onChange={(e) =>
+                          setMinSizeUnit(e.target.value as SizeUnit)
+                        }
+                        className="srch-select srch-unit-select"
+                      >
+                        {SIZE_UNIT_LABELS.map((u) => (
+                          <option key={u.value} value={u.value}>
+                            {u.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="srch-field">
+                    <label htmlFor="search-max-size" className="srch-label">
+                      Макс. размер
+                    </label>
+                    <div className="srch-size-combo">
+                      <input
+                        id="search-max-size"
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={maxSizeVal}
+                        disabled={searching}
+                        onChange={(e) => setMaxSizeVal(e.target.value)}
+                        placeholder="∞"
+                        className="srch-size-num"
+                      />
+                      <select
+                        aria-label="Единица максимального размера"
+                        value={maxSizeUnit}
+                        disabled={searching}
+                        onChange={(e) =>
+                          setMaxSizeUnit(e.target.value as SizeUnit)
+                        }
+                        className="srch-select srch-unit-select"
+                      >
+                        {SIZE_UNIT_LABELS.map((u) => (
+                          <option key={u.value} value={u.value}>
+                            {u.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="srch-field">
+                    <label htmlFor="search-limit-select" className="srch-label">
+                      Лимит
+                    </label>
+                    <select
+                      id="search-limit-select"
+                      value={maxResults}
+                      disabled={searching}
+                      onChange={(e) => setMaxResults(Number(e.target.value))}
+                      className="srch-select"
+                    >
+                      {RESULT_LIMITS.map((limit) => (
+                        <option key={limit} value={limit}>
+                          до {limit}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              </div>
+              </>
+            )}
 
-              <div style={styles.fieldGroup}>
-                <label htmlFor="search-limit-select" style={styles.label}>
-                  Лимит
-                </label>
-                <select
-                  id="search-limit-select"
-                  value={maxResults}
-                  disabled={searching}
-                  onChange={(e) => setMaxResults(Number(e.target.value))}
-                  style={styles.limitSelect}
-                >
-                  {RESULT_LIMITS.map((limit) => (
-                    <option key={limit} value={limit}>
-                      до {limit}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Toggles & Submit Row */}
-            <div style={styles.actionsStrip}>
-              <div style={styles.togglesGroup}>
-                <label
-                  style={{
-                    ...styles.filterChip,
-                    ...(includeHidden ? styles.filterChipActive : {}),
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeHidden}
-                    disabled={searching}
-                    onChange={(e) => setIncludeHidden(e.target.checked)}
-                    style={styles.checkbox}
-                  />
-                  <span>Скрытые файлы</span>
-                </label>
-
-                <label
-                  style={{
-                    ...styles.filterChip,
-                    ...(includeArchives ? styles.filterChipActive : {}),
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeArchives}
-                    disabled={searching}
-                    onChange={(e) => setIncludeArchives(e.target.checked)}
-                    style={styles.checkbox}
-                  />
-                  <span>Внутри архивов (ZIP/APK)</span>
-                </label>
-              </div>
-
-              <div style={styles.formButtons}>
+            {/* Toggles & Filter Strip */}
+            <div className="srch-actions-row">
+              <div className="srch-chips">
                 <button
                   type="button"
-                  disabled={searching}
-                  onClick={handleReset}
-                  style={styles.textBtn}
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className={`srch-advanced-toggle ${showAdvanced ? "is-open" : ""}`}
                 >
-                  Сбросить
+                  <SlidersHorizontal size={13} strokeWidth={2} />
+                  <span>
+                    Фильтры
+                    {activeAdvancedCount > 0 ? ` (${activeAdvancedCount})` : ""}
+                  </span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={searching}
-                  style={{
-                    ...styles.filledBtn,
-                    opacity: searching ? 0.65 : 1,
-                  }}
-                >
-                  <SearchIcon size={15} />
-                  <span>{searching ? "Поиск…" : "Найти"}</span>
-                </button>
+
+                {showAdvanced && (
+                  <>
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={includeHidden}
+                      disabled={searching}
+                      onClick={() => setIncludeHidden((v) => !v)}
+                      className={`srch-filter-chip ${includeHidden ? "is-active" : ""}`}
+                    >
+                      {includeHidden && <Check size={13} strokeWidth={2.5} />}
+                      <span>Скрытые</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={includeArchives}
+                      disabled={searching}
+                      onClick={() => setIncludeArchives((v) => !v)}
+                      className={`srch-filter-chip ${includeArchives ? "is-active" : ""}`}
+                    >
+                      {includeArchives && <Check size={13} strokeWidth={2.5} />}
+                      <span>В архивах (ZIP/APK)</span>
+                    </button>
+                  </>
+                )}
               </div>
+
+              <button
+                type="button"
+                disabled={searching}
+                onClick={handleReset}
+                className="srch-text-btn"
+              >
+                <RotateCcw size={13} strokeWidth={2} />
+                <span>Сбросить</span>
+              </button>
             </div>
           </form>
 
           {error && (
-            <div role="alert" style={styles.errorBanner}>
-              {error}
+            <div role="alert" className="srch-alert">
+              <AlertTriangle
+                size={16}
+                strokeWidth={2}
+                style={{ flexShrink: 0, marginTop: 1 }}
+              />
+              <span>{error}</span>
             </div>
           )}
 
           {/* Results Header */}
-          <div style={styles.resultsHeader}>
-            <span style={styles.resultsTitle}>Результаты</span>
-            <div style={styles.resultsMeta}>
+          <div className="srch-results-bar">
+            <span className="srch-results-title">Результаты</span>
+            <div className="srch-results-meta">
               {hasSearched && (
-                <span style={styles.countBadge}>
-                  Найдено: {pluralizeRu(hits.length, "объект", "объекта", "объектов")}
+                <span className="srch-count-badge">
+                  Найдено:{" "}
+                  {pluralizeRu(hits.length, "объект", "объекта", "объектов")}
                 </span>
               )}
               {elapsedMs !== null && (
-                <span className="mono" style={styles.timeBadge}>
-                  {elapsedMs} мс
-                </span>
+                <span className="srch-time-badge">{elapsedMs} мс</span>
               )}
             </div>
           </div>
 
           {/* Results List */}
-          <div style={styles.resultsList}>
+          <div className="srch-results-list">
             {searching ? (
-              <div style={styles.emptyBox}>Выполняется поиск…</div>
+              <div className="srch-empty">
+                <Search size={22} strokeWidth={1.8} />
+                <span>Выполняется поиск…</span>
+              </div>
             ) : !hasSearched ? (
-              <div style={styles.emptyBox}>
-                Задайте имя, текст, HEX-байты или фильтр по размеру и нажмите
-                «Найти».
+              <div className="srch-empty">
+                <Search size={22} strokeWidth={1.8} />
+                <span>
+                  Задайте имя, текст, HEX-байты или фильтр по размеру и нажмите
+                  «Найти».
+                </span>
               </div>
             ) : hits.length === 0 ? (
-              <div style={styles.emptyBox}>
-                По вашему запросу ничего не найдено.
+              <div className="srch-empty">
+                <span>По вашему запросу ничего не найдено.</span>
               </div>
             ) : (
-              hits.map((hit, idx) => (
-                <button
-                  key={`${hit.entry.path}:${hit.matched_line ?? 0}:${idx}`}
-                  type="button"
-                  onClick={() => handleOpenHit(hit)}
-                  style={styles.hitRow}
-                >
-                  <div style={styles.hitTop}>
-                    <div style={styles.hitMain}>
-                      <EntryIcon
-                        category={getFileCategory(hit.entry)}
-                        isSymlink={hit.entry.is_symlink}
-                        size={20}
-                      />
-                      <div style={styles.hitText}>
-                        <span style={styles.hitName}>{hit.entry.name}</span>
-                        <span className="mono" style={styles.hitPath}>
-                          {hit.entry.path}
+              hits.map((hit, idx) => {
+                const category = getFileCategory(hit.entry);
+                const ext = (hit.entry.extension || "")
+                  .toLowerCase()
+                  .replace(/^\./, "");
+                const isApk = ext === "apk" || ext === "aab";
+                const iconTone =
+                  category === "folder"
+                    ? "srch-hit-icon--folder"
+                    : isApk
+                      ? "srch-hit-icon--apk"
+                      : category === "archive"
+                        ? "srch-hit-icon--archive"
+                        : "";
+
+                return (
+                  <button
+                    key={`${hit.entry.path}:${hit.matched_line ?? 0}:${idx}`}
+                    type="button"
+                    onClick={() => handleOpenHit(hit)}
+                    className="srch-hit-row"
+                  >
+                    <div className="srch-hit-top">
+                      <div className="srch-hit-main">
+                        <span className={`srch-hit-icon ${iconTone}`} aria-hidden="true">
+                          {renderHitCategoryIcon(
+                            category,
+                            hit.entry.is_symlink,
+                            hit.entry.extension,
+                          )}
                         </span>
+                        <div className="srch-hit-text">
+                          <span className="srch-hit-name">{hit.entry.name}</span>
+                          <span className="srch-hit-path">{hit.entry.path}</span>
+                        </div>
+                      </div>
+
+                      <div className="srch-hit-right">
+                        <div className="srch-hit-meta">
+                          <span className="srch-hit-size">
+                            {hit.entry.is_dir
+                              ? "Папка"
+                              : formatBytes(hit.entry.size)}
+                          </span>
+                          <span className="srch-hit-date">
+                            {formatDate(hit.entry.modified_unix)}
+                          </span>
+                        </div>
+                        <ChevronRight
+                          size={16}
+                          strokeWidth={2}
+                          className="srch-hit-chevron"
+                          aria-hidden="true"
+                        />
                       </div>
                     </div>
 
-                    <div style={styles.hitMetaCol}>
-                      <span className="mono" style={styles.hitSize}>
-                        {hit.entry.is_dir ? "Папка" : formatBytes(hit.entry.size)}
-                      </span>
-                      <span className="mono" style={styles.hitDate}>
-                        {formatDate(hit.entry.modified_unix)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {(hit.matched_line !== null || hit.snippet) && (
-                    <div style={styles.snippetBox}>
-                      {hit.matched_line !== null && (
-                        <span className="mono" style={styles.linePill}>
-                          Строка {hit.matched_line}
-                        </span>
-                      )}
-                      {hit.snippet && (
-                        <code className="mono" style={styles.snippetCode}>
-                          {hit.snippet}
-                        </code>
-                      )}
-                    </div>
-                  )}
-                </button>
-              ))
+                    {(hit.matched_line !== null || hit.snippet) && (
+                      <div className="srch-snippet">
+                        {hit.matched_line !== null && (
+                          <span className="srch-line-pill">
+                            L{hit.matched_line}
+                          </span>
+                        )}
+                        {hit.snippet && (
+                          <code className="srch-snippet-code">
+                            {hit.snippet}
+                          </code>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
-        </div>
-
-        {/* Footer */}
-        <div style={styles.footer}>
-          <span style={styles.footerHint}>
-            Нажмите на найденный элемент, чтобы перейти к нему в панели
-          </span>
-          <button type="button" onClick={onClose} style={styles.outlinedBtn}>
-            Закрыть
-          </button>
         </div>
       </div>
     </div>
   );
 }
-
-const styles: Record<string, CSSProperties> = {
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 70,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "14px",
-    background: "color-mix(in srgb, var(--md-sys-color-scrim) 68%, transparent)",
-    backdropFilter: "blur(6px)",
-  },
-  dialog: {
-    width: "100%",
-    maxWidth: "900px",
-    maxHeight: "92dvh",
-    display: "flex",
-    flexDirection: "column",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    borderRadius: "var(--md-sys-shape-corner-xl)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    boxShadow: "var(--md-sys-elevation-3)",
-    overflow: "hidden",
-  },
-  header: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "16px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  titleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: "12px",
-    minWidth: 0,
-    flex: "1 1 0",
-  },
-  titleIcon: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "38px",
-    height: "38px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    flexShrink: 0,
-  },
-  titleBlock: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "2px",
-    minWidth: 0,
-  },
-  title: {
-    margin: 0,
-    fontSize: "17px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface)",
-  },
-  subtitle: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  iconBtn: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "36px",
-    height: "36px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-highest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    cursor: "pointer",
-    flexShrink: 0,
-  },
-  body: {
-    flex: "1 1 0",
-    minHeight: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: "12px",
-    padding: "16px 20px",
-    overflowY: "auto",
-  },
-  formCard: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "11px",
-    padding: "14px",
-    borderRadius: "var(--md-sys-shape-corner-lg)",
-    background: "var(--md-sys-color-surface-container)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  twoColGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
-    gap: "10px",
-  },
-  sizeRow: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-    gap: "10px",
-  },
-  fieldGroup: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "5px",
-    minWidth: 0,
-  },
-  labelRow: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-  },
-  label: {
-    fontSize: "12px",
-    fontWeight: 600,
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  input: {
-    width: "100%",
-    height: "38px",
-    padding: "0 11px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    outline: "none",
-  },
-  toggleChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "5px",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "11px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  toggleChipActive: {
-    background: "var(--md-sys-color-secondary-container)",
-    borderColor: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-secondary-container)",
-  },
-  sizeInputCombo: {
-    display: "flex",
-    gap: "6px",
-  },
-  sizeNumInput: {
-    flex: "1 1 0",
-    minWidth: 0,
-    height: "36px",
-    padding: "0 10px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    outline: "none",
-  },
-  unitSelect: {
-    width: "66px",
-    height: "36px",
-    padding: "0 6px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "12.5px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  limitSelect: {
-    height: "36px",
-    padding: "0 10px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "12.5px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  actionsStrip: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "10px",
-    paddingTop: "4px",
-  },
-  togglesGroup: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: "8px",
-  },
-  filterChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    padding: "6px 12px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "12px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  filterChipActive: {
-    background: "var(--md-sys-color-secondary-container)",
-    borderColor: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-secondary-container)",
-  },
-  checkbox: {
-    width: "15px",
-    height: "15px",
-    accentColor: "var(--md-sys-color-primary)",
-    cursor: "pointer",
-  },
-  formButtons: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-  },
-  textBtn: {
-    height: "38px",
-    padding: "0 12px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "none",
-    background: "transparent",
-    color: "var(--md-sys-color-primary)",
-    fontSize: "13px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  filledBtn: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "7px",
-    height: "38px",
-    padding: "0 20px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "none",
-    background: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-primary)",
-    fontSize: "13px",
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-  errorBanner: {
-    padding: "10px 12px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-error-container)",
-    color: "var(--md-sys-color-on-error-container)",
-    border: "1px solid var(--md-sys-color-error)",
-    fontSize: "12.5px",
-  },
-  resultsHeader: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-  },
-  resultsTitle: {
-    fontSize: "13px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface)",
-  },
-  resultsMeta: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-  },
-  countBadge: {
-    padding: "2px 10px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    fontSize: "11.5px",
-    fontWeight: 700,
-  },
-  timeBadge: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  resultsList: {
-    flex: "1 1 200px",
-    minHeight: "170px",
-    maxHeight: "360px",
-    overflowY: "auto",
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-    padding: "8px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-  },
-  emptyBox: {
-    padding: "32px 16px",
-    textAlign: "center",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "13px",
-  },
-  hitRow: {
-    width: "100%",
-    display: "flex",
-    flexDirection: "column",
-    gap: "7px",
-    padding: "10px 12px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-low)",
-    color: "var(--md-sys-color-on-surface)",
-    textAlign: "left",
-    cursor: "pointer",
-  },
-  hitTop: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    width: "100%",
-  },
-  hitMain: {
-    display: "flex",
-    alignItems: "center",
-    gap: "10px",
-    minWidth: 0,
-    flex: "1 1 0",
-  },
-  hitText: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "2px",
-    minWidth: 0,
-  },
-  hitName: {
-    fontSize: "13.5px",
-    fontWeight: 600,
-    color: "var(--md-sys-color-on-surface)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  hitPath: {
-    fontSize: "11px",
-    color: "var(--md-sys-color-on-surface-variant)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  hitMetaCol: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "flex-end",
-    gap: "2px",
-    flexShrink: 0,
-  },
-  hitSize: {
-    fontSize: "11.5px",
-    fontWeight: 600,
-    color: "var(--md-sys-color-on-surface)",
-  },
-  hitDate: {
-    fontSize: "10.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  snippetBox: {
-    display: "flex",
-    alignItems: "baseline",
-    gap: "8px",
-    padding: "6px 9px",
-    borderRadius: "var(--md-sys-shape-corner-xs)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    overflow: "hidden",
-  },
-  linePill: {
-    flexShrink: 0,
-    padding: "1px 6px",
-    borderRadius: "var(--md-sys-shape-corner-xs)",
-    background: "var(--md-sys-color-tertiary-container)",
-    color: "var(--md-sys-color-on-tertiary-container)",
-    fontSize: "10.5px",
-    fontWeight: 700,
-  },
-  snippetCode: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface)",
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-    overflow: "hidden",
-  },
-  footer: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "14px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderTop: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  footerHint: {
-    fontSize: "12px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  outlinedBtn: {
-    height: "40px",
-    padding: "0 20px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline)",
-    background: "transparent",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-};
 
 export default SearchModal;

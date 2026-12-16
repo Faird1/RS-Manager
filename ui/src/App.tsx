@@ -3,7 +3,8 @@ import {
   useEffect,
   useRef,
   useState,
-  type TouchEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   ApiError,
@@ -28,6 +29,7 @@ import {
 import { ApkStudioModal } from "./apk/ApkStudioModal";
 import {
   ActionModals,
+  SortFilterModal,
   type ActionModalState,
   type ArchiveCreateFormat,
 } from "./components/ActionModals";
@@ -45,6 +47,7 @@ import { SearchModal } from "./components/SearchModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { ToastBanner } from "./components/ToastBanner";
 import { TopAppBar } from "./components/TopAppBar";
+import { DEFAULT_MD3_SEED, applyMd3Theme } from "./theme/md3DynamicTheme";
 import { ToolsModalHost } from "./tools/ToolsModalHost";
 import type {
   ActiveToolModal,
@@ -61,23 +64,26 @@ import type {
   ToastItem,
   WifiShareStatus,
 } from "./types";
-import {
-  formatApiError,
-  formatOpStats,
-  getPathBasename,
-} from "./utils/format";
+import { formatApiError, formatOpStats } from "./utils/format";
 
 const THEME_MODE_STORAGE_KEY = "rs_manager_theme_mode";
 const THEME_SEED_STORAGE_KEY = "rs_manager_theme_seed";
+const DEBUG_TOOLS_STORAGE_KEY = "rs-manager-devtools";
 
 const VALID_THEME_MODES: readonly ThemeMode[] = ["dark", "light", "system"];
 const VALID_THEME_SEEDS: readonly ThemeSeed[] = [
-  "indigo",
-  "emerald",
-  "violet",
-  "amber",
   "ocean",
+  "emerald",
+  "indigo",
+  "amber",
+  "crimson",
+  "violet",
 ];
+
+const SPLIT_MIN_PERCENT = 25;
+const SPLIT_MAX_PERCENT = 75;
+const SPLIT_SNAP_TARGETS = [35, 50, 65] as const;
+const SPLIT_SNAP_THRESHOLD = 2.2;
 
 const ARCHIVE_EXTENSIONS = new Set([
   "zip",
@@ -148,7 +154,7 @@ function readStoredThemeMode(): ThemeMode {
 }
 
 function readStoredThemeSeed(): ThemeSeed {
-  if (typeof window === "undefined") return "indigo";
+  if (typeof window === "undefined") return DEFAULT_MD3_SEED;
   try {
     const raw = window.localStorage.getItem(THEME_SEED_STORAGE_KEY);
     if (raw && (VALID_THEME_SEEDS as readonly string[]).includes(raw)) {
@@ -157,7 +163,18 @@ function readStoredThemeSeed(): ThemeSeed {
   } catch {
     // Ignore storage access errors
   }
-  return "indigo";
+  return DEFAULT_MD3_SEED;
+}
+
+function readStoredDebugTools(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(DEBUG_TOOLS_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    // Ignore storage access errors
+  }
+  return false;
 }
 
 function resolveTheme(mode: ThemeMode): "dark" | "light" {
@@ -237,9 +254,13 @@ function createInitialPane(id: PaneId, title: string): PaneState {
 }
 
 export default function App() {
-  // --- Material You Theme & Seed ---
+  // --- Material You Dynamic Theme & Seed ---
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredThemeMode);
   const [themeSeed, setThemeSeed] = useState<ThemeSeed>(readStoredThemeSeed);
+  const [debugToolsEnabled, setDebugToolsEnabled] = useState<boolean>(
+    readStoredDebugTools,
+  );
+  const erudaLoadedRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -255,18 +276,14 @@ export default function App() {
 
     const applyThemeAttrs = () => {
       const resolved = resolveTheme(themeMode);
-      const root = document.documentElement;
-      root.setAttribute("data-theme", resolved);
-      root.setAttribute("data-seed", themeSeed);
+      const tokens = applyMd3Theme(resolved, themeSeed);
 
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
-        const surface = getComputedStyle(root)
-          .getPropertyValue("--md-sys-color-surface-container")
-          .trim();
+        const surface = tokens["--md-sys-color-surface-container"];
         metaTheme.setAttribute(
           "content",
-          surface || (resolved === "light" ? "#efedf4" : "#1e1f25"),
+          surface || (resolved === "light" ? "#efedf4" : "#1f1f23"),
         );
       }
     };
@@ -286,13 +303,55 @@ export default function App() {
     return undefined;
   }, [themeMode, themeSeed]);
 
+  // --- Optional Eruda On-Device DevTools ---
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DEBUG_TOOLS_STORAGE_KEY,
+        debugToolsEnabled ? "1" : "0",
+      );
+    } catch {
+      // Ignore storage failures
+    }
+
+    let cancelled = false;
+    if (debugToolsEnabled) {
+      void import("eruda")
+        .then((mod) => {
+          if (cancelled) return;
+          mod.default.init();
+          erudaLoadedRef.current = true;
+        })
+        .catch(() => {
+          // Ignore devtools load errors in constrained environments
+        });
+    } else if (erudaLoadedRef.current) {
+      void import("eruda")
+        .then((mod) => {
+          try {
+            mod.default.destroy();
+          } catch {
+            // Ignore destroy errors if already torn down
+          }
+          erudaLoadedRef.current = false;
+        })
+        .catch(() => {
+          erudaLoadedRef.current = false;
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [debugToolsEnabled]);
+
   const handleCycleTheme = useCallback(() => {
     setThemeMode((prev) =>
       prev === "dark" ? "light" : prev === "light" ? "system" : "dark",
     );
   }, []);
 
-  // --- Panes & Navigation History ---
+  // --- Panes, Navigation History & MT Manager 50/50 Draggable Split ---
   const [panes, setPanes] = useState<{ left: PaneState; right: PaneState }>({
     left: createInitialPane("left", "Левая"),
     right: createInitialPane("right", "Правая"),
@@ -311,15 +370,17 @@ export default function App() {
   historyRef.current = history;
 
   const [activePaneId, setActivePaneId] = useState<PaneId>("left");
-  const [splitView, setSplitView] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 860 : true,
-  );
-  const userToggledSplitRef = useRef(false);
+  const [splitRatio, setSplitRatio] = useState<number>(50);
+  const [isDraggingDivider, setIsDraggingDivider] = useState<boolean>(false);
+  const workspaceRef = useRef<HTMLElement | null>(null);
+  const dividerDraggedRef = useRef(false);
+  const dividerLastTapRef = useRef(0);
 
   // --- Shell & Navigation State ---
   const [bookmarks, setBookmarks] = useState<BookmarkPath[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sortFilterOpen, setSortFilterOpen] = useState(false);
   const [rootMode, setRootMode] = useState(false);
   const [wifiStatus, setWifiStatus] = useState<WifiShareStatus | null>(null);
 
@@ -356,7 +417,6 @@ export default function App() {
     left: 0,
     right: 0,
   });
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const pushToast = useCallback((kind: ToastItem["kind"], text: string) => {
     const id = toastIdRef.current++;
@@ -368,17 +428,6 @@ export default function App() {
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  // Responsive split-view auto-adjust until user explicitly toggles
-  useEffect(() => {
-    const onResize = () => {
-      if (!userToggledSplitRef.current) {
-        setSplitView(window.innerWidth >= 860);
-      }
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
   }, []);
 
   const refreshWifiStatus = useCallback(async () => {
@@ -522,14 +571,6 @@ export default function App() {
   // Initial mount: bookmarks, root mode, Wi-Fi Share status, and both panes
   useEffect(() => {
     let mounted = true;
-    void (async () => {
-      try {
-        const list = await get_bookmarks();
-        if (mounted) setBookmarks(list);
-      } catch (err) {
-        if (mounted) pushToast("error", formatApiError(err));
-      }
-    })();
 
     void (async () => {
       try {
@@ -542,7 +583,40 @@ export default function App() {
 
     void refreshWifiStatus();
     void loadPane("left", null);
-    void loadPane("right", null);
+
+    void (async () => {
+      let secondaryPath: string | null = null;
+      try {
+        const list = await get_bookmarks();
+        if (!mounted) return;
+        setBookmarks(list);
+        const primaryPath = list[0]?.path;
+        const preferred =
+          list.find(
+            (bm, idx) =>
+              idx > 0 &&
+              bm.path &&
+              bm.path !== primaryPath &&
+              bm.path !== "/" &&
+              bm.path !== "/tmp",
+          ) ??
+          list.find((bm) => bm.path && bm.path !== primaryPath) ??
+          null;
+        secondaryPath = preferred?.path ?? null;
+      } catch (err) {
+        if (mounted) pushToast("error", formatApiError(err));
+      }
+
+      if (!mounted) return;
+      if (secondaryPath) {
+        await loadPane("right", secondaryPath);
+        if (mounted && panesRef.current.right.error) {
+          await loadPane("right", null);
+        }
+      } else {
+        await loadPane("right", null);
+      }
+    })();
 
     return () => {
       mounted = false;
@@ -625,18 +699,21 @@ export default function App() {
     });
   }, []);
 
-  const handleSelectAll = useCallback((paneId: PaneId) => {
+  const handleToggleSelectAll = useCallback((paneId: PaneId) => {
     setPanes((prev) => {
       const target = prev[paneId];
       const q = target.filterQuery.trim().toLowerCase();
       const visible = q
         ? target.entries.filter((e) => e.name.toLowerCase().includes(q))
         : target.entries;
+      const selectedSet = new Set(target.selectedPaths);
+      const allSelected =
+        visible.length > 0 && visible.every((e) => selectedSet.has(e.path));
       return {
         ...prev,
         [paneId]: {
           ...target,
-          selectedPaths: visible.map((e) => e.path),
+          selectedPaths: allSelected ? [] : visible.map((e) => e.path),
         },
       };
     });
@@ -1220,195 +1297,241 @@ export default function App() {
     }
   }, [refreshWifiStatus]);
 
-  // --- Horizontal Swipe Gesture for Single-Pane Mobile Portrait Mode ---
-  const handleContainerTouchStart = (e: TouchEvent<HTMLElement>) => {
-    if (splitView) return;
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      target.closest(".no-swipe, input, select, button, textarea")
-    ) {
-      swipeStartRef.current = null;
+  // --- Smart Diff Action from Bottom Selection Bar ---
+  const handleDiffSelected = useCallback(() => {
+    const srcPane = panesRef.current[activePaneId];
+    const dstPaneId: PaneId = activePaneId === "left" ? "right" : "left";
+    const dstPane = panesRef.current[dstPaneId];
+    const selSet = new Set(srcPane.selectedPaths);
+    const selectedEntries = srcPane.entries.filter((e) => selSet.has(e.path));
+    const selectedFiles = selectedEntries.filter((e) => !e.is_dir);
+
+    if (selectedFiles.length === 2) {
+      setDiffState({
+        open: true,
+        mode: "files",
+        leftPath: selectedFiles[0].path,
+        rightPath: selectedFiles[1].path,
+      });
       return;
     }
-    const touch = e.touches[0];
-    if (!touch) return;
-    swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
-  };
 
-  const handleContainerTouchEnd = (e: TouchEvent<HTMLElement>) => {
-    if (splitView || !swipeStartRef.current) return;
-    const touch = e.changedTouches[0];
-    if (!touch) return;
-    const dx = touch.clientX - swipeStartRef.current.x;
-    const dy = touch.clientY - swipeStartRef.current.y;
-    swipeStartRef.current = null;
+    if (selectedFiles.length === 1) {
+      const target = selectedFiles[0];
+      const otherSelectedFile =
+        dstPane.selectedPaths.length === 1
+          ? dstPane.entries.find(
+              (e) => e.path === dstPane.selectedPaths[0] && !e.is_dir,
+            )
+          : undefined;
+      const matchingSameName = dstPane.entries.find(
+        (e) => !e.is_dir && e.name === target.name,
+      );
+      const rightFile =
+        otherSelectedFile?.path ?? matchingSameName?.path ?? null;
 
-    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-      if (dx < 0 && activePaneId === "left") {
-        setActivePaneId("right");
-      } else if (dx > 0 && activePaneId === "right") {
-        setActivePaneId("left");
+      if (rightFile) {
+        setDiffState({
+          open: true,
+          mode: "files",
+          leftPath: target.path,
+          rightPath: rightFile,
+        });
+        return;
+      }
+      pushToast(
+        "info",
+        `Выберите второй файл или откройте папку с «${target.name}» в соседней панели`,
+      );
+      return;
+    }
+
+    openDirDiff();
+  }, [activePaneId, openDirDiff, pushToast]);
+
+  // --- Interactive Draggable Split Divider (clamped 25..75, gentle snap near 35/50/65) ---
+  const computeSnappedSplitRatio = useCallback((clientX: number): number | null => {
+    const el = workspaceRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const rawPct = ((clientX - rect.left) / rect.width) * 100;
+    const clamped = Math.min(
+      SPLIT_MAX_PERCENT,
+      Math.max(SPLIT_MIN_PERCENT, rawPct),
+    );
+    for (const snap of SPLIT_SNAP_TARGETS) {
+      if (Math.abs(clamped - snap) <= SPLIT_SNAP_THRESHOLD) {
+        return snap;
       }
     }
-  };
+    return Math.round(clamped * 10) / 10;
+  }, []);
+
+  const handleDividerPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic events
+      }
+      dividerDraggedRef.current = false;
+      setIsDraggingDivider(true);
+    },
+    [],
+  );
+
+  const handleDividerPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isDraggingDivider) return;
+      const next = computeSnappedSplitRatio(e.clientX);
+      if (next !== null) {
+        dividerDraggedRef.current = true;
+        setSplitRatio(next);
+      }
+    },
+    [computeSnappedSplitRatio, isDraggingDivider],
+  );
+
+  const handleDividerPointerEnd = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore release failures
+        }
+      }
+      setIsDraggingDivider(false);
+
+      if (!dividerDraggedRef.current) {
+        const now = Date.now();
+        if (now - dividerLastTapRef.current <= 320) {
+          setSplitRatio(50);
+          dividerLastTapRef.current = 0;
+        } else {
+          dividerLastTapRef.current = now;
+        }
+      }
+    },
+    [],
+  );
+
+  const handleDividerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setSplitRatio((prev) => Math.max(SPLIT_MIN_PERCENT, prev - 5));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setSplitRatio((prev) => Math.min(SPLIT_MAX_PERCENT, prev + 5));
+      } else if (e.key === "Enter" || e.key === "Home" || e.key === "0") {
+        e.preventDefault();
+        setSplitRatio(50);
+      }
+    },
+    [],
+  );
 
   const contextOppositePath = contextSheet
     ? panes[contextSheet.paneId === "left" ? "right" : "left"].currentPath
     : oppositePane.currentPath;
 
+  const renderPane = (id: PaneId, widthPercent: number) => {
+    const pane = panes[id];
+    const paneHistory = history[id];
+    const isActive = activePaneId === id;
+
+    return (
+      <FilePane
+        key={id}
+        pane={pane}
+        isActive={isActive}
+        canGoBack={paneHistory.index > 0}
+        canGoForward={
+          paneHistory.index >= 0 &&
+          paneHistory.index < paneHistory.stack.length - 1
+        }
+        widthPercent={widthPercent}
+        onActivate={() => setActivePaneId(id)}
+        onNavigate={(path) => void loadPane(id, path)}
+        onGoBack={() => handleGoBack(id)}
+        onGoForward={() => handleGoForward(id)}
+        onRefresh={() =>
+          void loadPane(id, pane.currentPath || null, {
+            clearSelection: false,
+            recordHistory: false,
+          })
+        }
+        onOpenEntry={(entry) => handleOpenEntry(id, entry)}
+        onOpenContextMenu={(entry) => setContextSheet({ paneId: id, entry })}
+        onToggleSelect={(path) => handleToggleSelect(id, path)}
+        onFilterChange={(query) => handleFilterChange(id, query)}
+        onSortChange={(sortBy) => handleSortChange(id, sortBy)}
+        onToggleHidden={() => handleToggleHidden(id)}
+      />
+    );
+  };
+
   return (
     <div className="rs-app">
-      {/* Material Design 3 Top App Bar */}
+      {/* Slim 48px Android MD3 Top App Bar (Contextual when items selected) */}
       <TopAppBar
         activePane={activePaneId}
-        splitView={splitView}
+        activePath={activePane.currentPath}
+        selectedCount={activePane.selectedPaths.length}
         rootMode={rootMode}
         themeMode={themeMode}
         onOpenDrawer={() => setDrawerOpen(true)}
-        onToggleSplitView={() => {
-          userToggledSplitRef.current = true;
-          setSplitView((v) => !v);
-        }}
+        onClearSelection={() => handleClearSelection(activePaneId)}
         onOpenSearch={() => setSearchOpen(true)}
+        onSwapPanes={handleSwapPanes}
         onCycleTheme={handleCycleTheme}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Quick Bookmarks Chip Strip */}
-      {bookmarks.length > 0 && (
-        <div className="md3-bookmarks-strip" aria-label="Быстрые закладки">
-          {bookmarks.map((bm) => {
-            const isCurrent = activePane.currentPath === bm.path;
-            return (
-              <button
-                key={bm.path}
-                type="button"
-                className={`md3-chip ${isCurrent ? "is-selected" : ""}`}
-                onClick={() => void loadPane(activePaneId, bm.path)}
-                title={`${bm.label}: ${bm.path}`}
-              >
-                {bm.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Authentic MT Manager 50% | 50% Side-by-Side Dual-Pane Workspace */}
+      <main ref={workspaceRef} className="rs-workspace">
+        {renderPane("left", splitRatio)}
 
-      {/* Mobile Portrait MD3 Segmented Pane Switcher + Opposite Target Badge */}
-      {!splitView && (
-        <div className="md3-mobile-switcher">
-          <div
-            className="md3-segmented"
-            role="tablist"
-            aria-label="Переключение панелей"
-          >
-            {(["left", "right"] as PaneId[]).map((id) => {
-              const p = panes[id];
-              const isSelected = activePaneId === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  className={`md3-segmented-btn md3-mobile-switcher__btn ${
-                    isSelected ? "is-selected" : ""
-                  }`}
-                  onClick={() => setActivePaneId(id)}
-                >
-                  <span>{p.title}</span>
-                  <span className="md3-mobile-switcher__folder mono">
-                    {getPathBasename(p.currentPath)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Разделитель панелей (двойное нажатие сбрасывает 50/50)"
+          aria-valuenow={Math.round(splitRatio)}
+          aria-valuemin={SPLIT_MIN_PERCENT}
+          aria-valuemax={SPLIT_MAX_PERCENT}
+          tabIndex={0}
+          className={`rs-split-divider ${isDraggingDivider ? "is-dragging" : ""}`}
+          title="Потяните для изменения ширины • Двойной клик для 50/50"
+          onPointerDown={handleDividerPointerDown}
+          onPointerMove={handleDividerPointerMove}
+          onPointerUp={handleDividerPointerEnd}
+          onPointerCancel={handleDividerPointerEnd}
+          onDoubleClick={() => setSplitRatio(50)}
+          onKeyDown={handleDividerKeyDown}
+        />
 
-          <button
-            type="button"
-            className="md3-target-badge"
-            onClick={() => setActivePaneId(oppositePaneId)}
-            title={`Переключиться на панель «${oppositePane.title}»`}
-          >
-            <span className="md3-target-badge__label">
-              Цель ({oppositePane.title}):
-            </span>
-            <span className="md3-target-badge__path mono">
-              {oppositePane.currentPath || "..."}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {/* Dual-Pane MD3 Workspace */}
-      <main
-        className={`md3-panes-grid ${splitView ? "is-split" : ""}`}
-        onTouchStart={handleContainerTouchStart}
-        onTouchEnd={handleContainerTouchEnd}
-      >
-        {(["left", "right"] as PaneId[]).map((id) => {
-          const pane = panes[id];
-          const otherId: PaneId = id === "left" ? "right" : "left";
-          const otherPath = panes[otherId].currentPath;
-          const paneHistory = history[id];
-          const isActive = activePaneId === id;
-          const hiddenInSingle = !splitView && !isActive;
-
-          return (
-            <div
-              key={id}
-              className={`md3-pane-slot ${hiddenInSingle ? "is-hidden" : ""}`}
-            >
-              <FilePane
-                pane={pane}
-                isActive={isActive}
-                canGoBack={paneHistory.index > 0}
-                canGoForward={
-                  paneHistory.index >= 0 &&
-                  paneHistory.index < paneHistory.stack.length - 1
-                }
-                oppositePath={otherPath}
-                onActivate={() => setActivePaneId(id)}
-                onNavigate={(path) => void loadPane(id, path)}
-                onGoBack={() => handleGoBack(id)}
-                onGoForward={() => handleGoForward(id)}
-                onSwapPanes={handleSwapPanes}
-                onSyncToOpposite={() => handleSyncToOpposite(id)}
-                onRefresh={() =>
-                  void loadPane(id, pane.currentPath || null, {
-                    clearSelection: false,
-                    recordHistory: false,
-                  })
-                }
-                onOpenEntry={(entry) => handleOpenEntry(id, entry)}
-                onOpenContextMenu={(entry) =>
-                  setContextSheet({ paneId: id, entry })
-                }
-                onToggleSelect={(path) => handleToggleSelect(id, path)}
-                onSelectAll={() => handleSelectAll(id)}
-                onClearSelection={() => handleClearSelection(id)}
-                onFilterChange={(query) => handleFilterChange(id, query)}
-                onSortChange={(sortBy) => handleSortChange(id, sortBy)}
-                onToggleHidden={() => handleToggleHidden(id)}
-              />
-            </div>
-          );
-        })}
+        {renderPane("right", 100 - splitRatio)}
       </main>
 
       {/* MD3 Snackbar Notifications */}
       <ToastBanner toasts={toasts} onDismiss={dismissToast} />
 
-      {/* MD3 Bottom Action Bar */}
+      {/* Strict 5-Column 54px MD3 Bottom Action Bar */}
       <BottomToolbar
         selectedCount={activePane.selectedPaths.length}
         activePaneLabel={activePane.title}
         targetPanePath={oppositePane.currentPath}
+        canGoUp={Boolean(activePane.parentPath)}
         busy={actionBusy}
-        onCopy={() => void handleTransfer("copy", false)}
-        onMove={() => void handleTransfer("move", false)}
+        onGoUp={() => {
+          if (activePane.parentPath) {
+            void loadPane(activePaneId, activePane.parentPath);
+          }
+        }}
+        onSyncToOpposite={() => handleSyncToOpposite(activePaneId)}
         onCreateDir={() =>
           setModal({ kind: "create_dir", parentDir: activePane.currentPath })
         }
@@ -1421,14 +1544,20 @@ export default function App() {
             parentDir: activePane.currentPath,
           })
         }
+        onOpenSortFilter={() => setSortFilterOpen(true)}
+        onToggleSelectAll={() => handleToggleSelectAll(activePaneId)}
+        onCopy={() => void handleTransfer("copy", false)}
+        onMove={() => void handleTransfer("move", false)}
+        onDelete={openDeleteModal}
+        onCreateArchive={openCreateArchiveModal}
         onRename={openRenameModal}
         onBatchRename={openBatchRenameModal}
-        onCreateArchive={openCreateArchiveModal}
         onProperties={openPropertiesModal}
-        onDelete={openDeleteModal}
+        onDiffSelected={handleDiffSelected}
+        onClearSelection={() => handleClearSelection(activePaneId)}
       />
 
-      {/* MT Manager-style MD3 Navigation Drawer */}
+      {/* MT Manager-style MD3 Navigation Drawer (Bookmarks & Tools) */}
       <NavDrawer
         open={drawerOpen}
         bookmarks={bookmarks}
@@ -1486,16 +1615,18 @@ export default function App() {
         }}
       />
 
-      {/* Material You Settings Dialog */}
+      {/* Material You Settings Dialog + Optional Eruda DevTools */}
       <SettingsModal
         open={settingsOpen}
         themeMode={themeMode}
         themeSeed={themeSeed}
         rootMode={rootMode}
+        debugToolsEnabled={debugToolsEnabled}
         onClose={() => setSettingsOpen(false)}
         onChangeThemeMode={setThemeMode}
         onChangeThemeSeed={setThemeSeed}
         onToggleRootMode={(enabled) => void handleToggleRootMode(enabled)}
+        onToggleDebugTools={setDebugToolsEnabled}
       />
 
       {/* File Context Bottom Sheet */}
@@ -1520,6 +1651,18 @@ export default function App() {
           handleTransfer(operation, true, sources, targetDir)
         }
         onCreateArchive={handleCreateArchive}
+      />
+
+      {/* Active Pane Sort & Filter Bottom Sheet */}
+      <SortFilterModal
+        open={sortFilterOpen}
+        sortBy={activePane.sortBy}
+        showHidden={activePane.showHidden}
+        filterQuery={activePane.filterQuery}
+        onSortChange={(sortBy) => handleSortChange(activePaneId, sortBy)}
+        onToggleHidden={() => handleToggleHidden(activePaneId)}
+        onFilterChange={(query) => handleFilterChange(activePaneId, query)}
+        onClose={() => setSortFilterOpen(false)}
       />
 
       {/* Power Tool Modals */}

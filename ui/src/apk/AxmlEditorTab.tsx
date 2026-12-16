@@ -6,6 +6,19 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import {
+  AlertCircle,
+  ArrowUpRight,
+  ChevronRight,
+  FileCode2,
+  FileSearch,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  WrapText,
+  X,
+} from "lucide-react";
 import { decompile_axml, list_dir, save_axml_in_apk } from "../api";
 import { formatApiError } from "../utils/format";
 
@@ -241,27 +254,30 @@ export function AxmlEditorTab({
           <div className="apks-row-gap">
             <button
               type="button"
-              className="apks-btn-tonal"
+              className="apks-btn-tonal apks-btn-xs"
               disabled={loading || !entryInput.trim()}
               onClick={() => void loadEntry(entryInput)}
             >
-              Загрузить
+              <RefreshCw size={14} />
+              <span>Загрузить</span>
             </button>
             <button
               type="button"
-              className="apks-btn-outlined"
+              className="apks-btn-outlined apks-btn-xs"
               disabled={scanningXmls}
               onClick={() => void handleScanXmlEntries()}
             >
-              {scanningXmls ? "Сканирование..." : "Найти res/**/*.xml"}
+              <FileSearch size={14} />
+              <span>{scanningXmls ? "Поиск..." : "res/**/*.xml"}</span>
             </button>
             <button
               type="button"
-              className="apks-btn-text"
+              className="apks-btn-text apks-btn-xs"
               onClick={() => onOpenInCodeEditor(`${apkPath}!/${entryName}`)}
               title="Открыть этот файл в полнофункциональном редакторе кода"
             >
-              В редактор кода
+              <ArrowUpRight size={14} />
+              <span>Редактор</span>
             </button>
           </div>
         </div>
@@ -277,7 +293,8 @@ export function AxmlEditorTab({
                 className={`apks-chip mono ${active ? "is-selected" : ""}`}
                 onClick={() => void loadEntry(item)}
               >
-                {item}
+                <FileCode2 size={13} />
+                <span>{item}</span>
               </button>
             );
           })}
@@ -287,38 +304,57 @@ export function AxmlEditorTab({
       {/* Editor Action & Find Toolbar */}
       <div className="apks-toolbar-strip">
         <div className="apks-find-group">
-          <input
-            type="text"
-            className="apks-input apks-input--compact mono"
-            value={findQuery}
-            onChange={(e) => setFindQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                handleJumpNextMatch();
-              }
-            }}
-            placeholder="Поиск в XML..."
-          />
+          <div className="apks-search-wrap">
+            <span className="apks-search-icon" aria-hidden="true">
+              <Search size={15} />
+            </span>
+            <input
+              type="text"
+              className="apks-input apks-input--compact mono"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  handleJumpNextMatch();
+                }
+              }}
+              placeholder="Поиск в XML..."
+            />
+            {findQuery && (
+              <button
+                type="button"
+                className="apks-search-clear"
+                onClick={() => setFindQuery("")}
+                aria-label="Очистить поиск"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
           {findQuery.trim() && (
             <button
               type="button"
               className="apks-btn-tonal apks-btn-xs"
               onClick={handleJumpNextMatch}
+              title="Перейти к следующему совпадению"
             >
-              Найдено: {findMatchCount} ↵
+              <span className="mono">{findMatchCount}</span>
+              <ChevronRight size={14} />
             </button>
           )}
         </div>
 
         <div className="apks-row-gap">
-          <label className="apks-inline-check">
-            <input
-              type="checkbox"
-              checked={wordWrap}
-              onChange={(e) => setWordWrap(e.target.checked)}
-            />
-            <span>Перенос строк</span>
-          </label>
+          <button
+            type="button"
+            className={`apks-chip ${wordWrap ? "is-selected" : ""}`}
+            aria-pressed={wordWrap}
+            onClick={() => setWordWrap((v) => !v)}
+            title="Перенос длинных строк"
+          >
+            <WrapText size={14} />
+            <span>Перенос</span>
+          </button>
 
           {isDirty && (
             <>
@@ -329,20 +365,20 @@ export function AxmlEditorTab({
                 disabled={saving}
                 onClick={() => setXmlText(originalXml)}
               >
-                Сбросить
+                <RotateCcw size={14} />
+                <span>Сбросить</span>
               </button>
             </>
           )}
 
           <button
             type="button"
-            className="apks-btn-filled"
+            className="apks-btn-filled apks-btn-xs"
             disabled={loading || saving || !!error}
             onClick={() => void handleSave()}
           >
-            {saving
-              ? "Компиляция AXML..."
-              : "Сохранить и скомпилировать AXML в APK"}
+            <Save size={15} />
+            <span>{saving ? "Компиляция..." : "Сохранить AXML"}</span>
           </button>
         </div>
       </div>
@@ -356,7 +392,10 @@ export function AxmlEditorTab({
       ) : error ? (
         <div className="apks-state-box">
           <div className="apks-error-banner">
-            <strong>Не удалось декомпилировать AXML</strong>
+            <div className="apks-error-title">
+              <AlertCircle size={16} />
+              <span>Не удалось декомпилировать AXML</span>
+            </div>
             <div>{error}</div>
           </div>
           <button
@@ -364,7 +403,8 @@ export function AxmlEditorTab({
             className="apks-btn-tonal"
             onClick={() => void loadEntry(entryName)}
           >
-            Повторить
+            <RefreshCw size={15} />
+            <span>Повторить</span>
           </button>
         </div>
       ) : (
@@ -397,9 +437,9 @@ export function AxmlEditorTab({
 
       {/* Status Footer */}
       <div className="apks-status-bar mono">
-        <span>Файл: {entryName}</span>
+        <span>{entryName}</span>
         <span>
-          Строк: {lineCount} • Символов: {xmlText.length} • Ctrl+S для сохранения
+          Строк: {lineCount} • Символов: {xmlText.length} • Ctrl+S
         </span>
       </div>
     </div>

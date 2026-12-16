@@ -1,11 +1,19 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  FileDiff,
+  FileText,
+  Folder,
+  FolderGit2,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  WrapText,
+  X,
+} from "lucide-react";
 import { diff_directories, diff_text_files } from "../api";
 import type { DirDiffItem, DiffLine, TextDiffResult } from "../types";
 import {
@@ -14,7 +22,6 @@ import {
   getPathBasename,
   pluralizeRu,
 } from "../utils/format";
-import { CloseIcon, RefreshIcon } from "./Icons";
 
 export interface DiffModalProps {
   open: boolean;
@@ -31,8 +38,8 @@ type DirFilter = "all" | "modified" | "left_only" | "right_only" | "same";
 const DIR_FILTER_CHIPS: { value: DirFilter; label: string }[] = [
   { value: "all", label: "Все" },
   { value: "modified", label: "Изменённые" },
-  { value: "left_only", label: "Только слева" },
-  { value: "right_only", label: "Только справа" },
+  { value: "left_only", label: "Слева" },
+  { value: "right_only", label: "Справа" },
   { value: "same", label: "Одинаковые" },
 ];
 
@@ -46,20 +53,24 @@ function joinDiffPath(baseDir: string, relativePath: string): string {
 
   const isWin = /^[A-Za-z]:\\/.test(baseDir);
   const sep = isWin ? "\\" : "/";
-  const trimmedBase =
-    baseDir === "/" ? "" : baseDir.replace(/[\\/]+$/, "");
+  const trimmedBase = baseDir === "/" ? "" : baseDir.replace(/[\\/]+$/, "");
   const normalizedRel = isWin
     ? cleanRel.replace(/\//g, "\\")
     : cleanRel.replace(/\\/g, "/");
 
-  return trimmedBase ? `${trimmedBase}${sep}${normalizedRel}` : `${sep}${normalizedRel}`;
+  return trimmedBase
+    ? `${trimmedBase}${sep}${normalizedRel}`
+    : `${sep}${normalizedRel}`;
 }
 
 type DisplayDiffRow =
   | { type: "line"; line: DiffLine; index: number }
   | { type: "gap"; skipped: number; key: string };
 
-function filterChangedContext(lines: DiffLine[], context = 3): DisplayDiffRow[] {
+function filterChangedContext(
+  lines: DiffLine[],
+  context = 3,
+): DisplayDiffRow[] {
   const keep = new Uint8Array(lines.length);
   for (let i = 0; i < lines.length; i += 1) {
     if (lines[i].kind !== "equal") {
@@ -88,6 +99,618 @@ function filterChangedContext(lines: DiffLine[], context = 3): DisplayDiffRow[] 
     rows.push({ type: "gap", skipped: skipCount, key: "gap-end" });
   }
   return rows;
+}
+
+const STYLE_ID = "rs-diff-modal-md3";
+
+const MODAL_CSS = `
+.diff-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 58%, transparent);
+  backdrop-filter: blur(4px);
+}
+.diff-dialog {
+  width: 100%;
+  max-width: 1020px;
+  height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  border-radius: var(--md-sys-shape-corner-xl);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-sys-elevation-3);
+  overflow: hidden;
+}
+.diff-topbar {
+  flex-shrink: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(6px + env(safe-area-inset-top)) 12px 6px 8px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.diff-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.diff-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.diff-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.diff-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+  color: var(--md-sys-color-on-surface);
+}
+.diff-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.diff-title-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  flex-shrink: 0;
+}
+.diff-title-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.diff-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-subtitle {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.diff-primary-btn:hover {
+  filter: brightness(1.06);
+}
+.diff-paths-strip {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container-low);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.diff-path-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.diff-side-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--md-sys-color-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.diff-path-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.diff-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.diff-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.diff-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.diff-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.diff-stat-pill--mono {
+  font-family: var(--font-mono);
+}
+.diff-stat-pill--success {
+  background: var(--md-ext-color-success-container);
+  color: var(--md-ext-color-on-success-container);
+}
+.diff-stat-pill--error {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+.diff-stat-pill--neutral {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.diff-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.diff-chip-btn.is-active {
+  background: var(--md-sys-color-secondary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.diff-chip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.diff-chip-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.85;
+}
+.diff-filter-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 220px;
+  max-width: 100%;
+}
+.diff-filter-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--md-sys-color-on-surface-variant);
+  pointer-events: none;
+}
+.diff-filter-input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px 0 32px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 12.5px;
+  outline: none;
+}
+.diff-filter-input:focus {
+  border-color: var(--md-sys-color-primary);
+}
+.diff-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--md-sys-color-surface-container-lowest);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.diff-center {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13.5px;
+  text-align: center;
+}
+.diff-alert {
+  margin: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 13px;
+}
+.diff-alert-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.diff-retry-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-on-error-container);
+  background: transparent;
+  color: var(--md-sys-color-on-error-container);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.diff-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.diff-gap-row {
+  padding: 5px 12px;
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 11px;
+  text-align: center;
+}
+.diff-line {
+  display: flex;
+  align-items: stretch;
+  min-width: 100%;
+  border-left: 3px solid transparent;
+}
+.diff-line--equal {
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+}
+.diff-line--add {
+  background: color-mix(in srgb, var(--md-ext-color-success-container) 42%, var(--md-sys-color-surface-container-lowest));
+  border-left-color: var(--md-ext-color-success);
+  color: var(--md-sys-color-on-surface);
+}
+.diff-line--del {
+  background: color-mix(in srgb, var(--md-sys-color-error-container) 45%, var(--md-sys-color-surface-container-lowest));
+  border-left-color: var(--md-sys-color-error);
+  color: var(--md-sys-color-on-surface);
+}
+.diff-ln {
+  flex-shrink: 0;
+  width: 44px;
+  padding: 1px 6px;
+  text-align: right;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.72;
+  user-select: none;
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.diff-sign {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: center;
+  font-weight: 700;
+  user-select: none;
+  color: var(--md-sys-color-outline);
+}
+.diff-sign--add {
+  color: var(--md-ext-color-success);
+}
+.diff-sign--del {
+  color: var(--md-sys-color-error);
+}
+.diff-code {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 1px 10px 1px 4px;
+}
+.diff-dir-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.diff-dir-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px 86px 86px 84px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 14px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.diff-dir-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px 86px 86px 84px;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 12.5px;
+  transition: background-color 140ms ease;
+}
+.diff-dir-row.is-clickable {
+  cursor: pointer;
+}
+.diff-dir-row.is-clickable:hover {
+  background: var(--md-sys-color-surface-container-low);
+}
+.diff-dir-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  color: var(--md-sys-color-on-surface);
+}
+.diff-dir-icon {
+  flex-shrink: 0;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.diff-dir-icon--folder {
+  color: var(--rs-folder, var(--md-sys-color-primary));
+}
+.diff-dir-pathtext {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.diff-dir-status {
+  display: flex;
+  align-items: center;
+}
+.diff-dir-size {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: right;
+  white-space: nowrap;
+}
+.diff-dir-sizes-mobile {
+  display: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: right;
+  white-space: nowrap;
+}
+.diff-dir-action {
+  display: flex;
+  justify-content: flex-end;
+}
+.diff-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--md-sys-shape-corner-full);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.diff-status-badge--modified {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+}
+.diff-status-badge--left {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.diff-status-badge--right {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.diff-status-badge--same {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.diff-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.diff-muted-dash {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.55;
+}
+.diff-spin {
+  animation: diff-rotate 900ms linear infinite;
+}
+@keyframes diff-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 639px) {
+  .diff-backdrop {
+    padding: 0;
+  }
+  .diff-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: var(--md-sys-color-surface);
+  }
+  .diff-title-badge {
+    display: none;
+  }
+  .diff-paths-strip {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .diff-toolbar {
+    padding: 8px 12px;
+  }
+  .diff-badges-row {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .diff-badges-row::-webkit-scrollbar {
+    display: none;
+  }
+  .diff-filter-box {
+    width: 100%;
+  }
+  .diff-ln {
+    width: 34px;
+    padding: 1px 4px;
+    font-size: 11px;
+  }
+  .diff-sign {
+    width: 16px;
+  }
+  .diff-dir-head {
+    display: none;
+  }
+  .diff-dir-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "path action"
+      "status sizes";
+    gap: 6px 8px;
+    padding: 10px 12px;
+  }
+  .diff-dir-path {
+    grid-area: path;
+    font-size: 12px;
+  }
+  .diff-dir-action {
+    grid-area: action;
+  }
+  .diff-dir-status {
+    grid-area: status;
+  }
+  .diff-dir-size {
+    display: none;
+  }
+  .diff-dir-sizes-mobile {
+    display: inline;
+    grid-area: sizes;
+  }
+}
+`;
+
+function ensureModalStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = MODAL_CSS;
+  document.head.appendChild(style);
 }
 
 export function DiffModal({
@@ -119,6 +742,10 @@ export function DiffModal({
   const [pathFilter, setPathFilter] = useState("");
 
   const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    ensureModalStyles();
+  }, []);
 
   const activeMode: "files" | "dirs" =
     mode === "dirs" && inlineFilePair ? "files" : mode;
@@ -244,15 +871,35 @@ export function DiffModal({
   const renderStatusBadge = (status: DirDiffItem["status"]) => {
     switch (status) {
       case "modified":
-        return <span style={styles.badgeModified}>Изменён</span>;
+        return (
+          <span className="diff-status-badge diff-status-badge--modified">
+            Изменён
+          </span>
+        );
       case "left_only":
-        return <span style={styles.badgeLeftOnly}>Только слева</span>;
+        return (
+          <span className="diff-status-badge diff-status-badge--left">
+            Только слева
+          </span>
+        );
       case "right_only":
-        return <span style={styles.badgeRightOnly}>Только справа</span>;
+        return (
+          <span className="diff-status-badge diff-status-badge--right">
+            Только справа
+          </span>
+        );
       case "same":
-        return <span style={styles.badgeSame}>Одинаковый</span>;
+        return (
+          <span className="diff-status-badge diff-status-badge--same">
+            Одинаковый
+          </span>
+        );
       default:
-        return <span style={styles.badgeSame}>{status}</span>;
+        return (
+          <span className="diff-status-badge diff-status-badge--same">
+            {status}
+          </span>
+        );
     }
   };
 
@@ -263,130 +910,156 @@ export function DiffModal({
       aria-label={
         activeMode === "files" ? "Сравнение файлов" : "Сравнение папок"
       }
-      style={styles.backdrop}
+      className="diff-backdrop"
       onClick={onClose}
     >
-      <div style={styles.dialog} onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
-        <div style={styles.header}>
-          <div style={styles.headerLeft}>
-            {inlineFilePair && (
+      <div className="diff-dialog" onClick={(e) => e.stopPropagation()}>
+        {/* 48px MD3 Full-Screen Dialog Top App Bar */}
+        <header className="diff-topbar">
+          <div className="diff-topbar-left">
+            {inlineFilePair ? (
               <button
                 type="button"
+                aria-label="Вернуться к каталогам"
                 onClick={() => setInlineFilePair(null)}
-                style={styles.backBtn}
+                className="diff-icon-btn"
               >
-                ← К папкам
+                <ArrowLeft size={20} strokeWidth={2} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Закрыть"
+                onClick={onClose}
+                className="diff-icon-btn"
+              >
+                <X size={20} strokeWidth={2} />
               </button>
             )}
-            <div style={styles.titleBlock}>
-              <h2 style={styles.title}>
+
+            <span className="diff-title-badge" aria-hidden="true">
+              {activeMode === "files" ? (
+                <FileDiff size={17} strokeWidth={2} />
+              ) : (
+                <FolderGit2 size={17} strokeWidth={2} />
+              )}
+            </span>
+
+            <div className="diff-title-block">
+              <h2 className="diff-title">
                 {activeMode === "files"
-                  ? `Сравнение файлов${inlineFilePair ? `: ${inlineFilePair.relativePath}` : ""}`
+                  ? inlineFilePair
+                    ? inlineFilePair.relativePath
+                    : "Сравнение файлов"
                   : "Сравнение каталогов"}
               </h2>
-              <span className="mono" style={styles.subtitle}>
-                {getPathBasename(activeLeft)} ↔ {getPathBasename(activeRight)}
+              <span className="diff-subtitle">
+                {getPathBasename(activeLeft)} · {getPathBasename(activeRight)}
               </span>
             </div>
           </div>
 
-          <div style={styles.headerActions}>
+          <div className="diff-topbar-actions">
             <button
               type="button"
               aria-label="Обновить сравнение"
               disabled={loading}
               onClick={() => void loadDiff()}
-              style={styles.iconBtn}
+              className="diff-icon-btn"
             >
-              <RefreshIcon size={16} className={loading ? "spin" : undefined} />
+              <RefreshCw
+                size={18}
+                strokeWidth={2}
+                className={loading ? "diff-spin" : undefined}
+              />
             </button>
             <button
               type="button"
-              aria-label="Закрыть"
               onClick={onClose}
-              style={styles.iconBtn}
+              className="diff-primary-btn"
             >
-              <CloseIcon size={18} />
+              Готово
             </button>
           </div>
-        </div>
+        </header>
 
         {/* Paths Comparison Strip */}
-        <div style={styles.pathsStrip}>
-          <div style={styles.pathPill}>
-            <span style={styles.sideLabel}>Слева</span>
-            <span className="mono" style={styles.pathValue}>
-              {activeLeft}
-            </span>
+        <div className="diff-paths-strip">
+          <div className="diff-path-pill" title={activeLeft}>
+            <span className="diff-side-tag">Слева</span>
+            <span className="diff-path-val">{activeLeft}</span>
           </div>
-          <div style={styles.pathPill}>
-            <span style={styles.sideLabel}>Справа</span>
-            <span className="mono" style={styles.pathValue}>
-              {activeRight}
-            </span>
+          <div className="diff-path-pill" title={activeRight}>
+            <span className="diff-side-tag">Справа</span>
+            <span className="diff-path-val">{activeRight}</span>
           </div>
         </div>
 
         {/* Mode-Specific Toolbar */}
         {activeMode === "files" ? (
-          <div style={styles.toolbar}>
-            <div style={styles.badgesRow}>
+          <div className="diff-toolbar">
+            <div className="diff-badges-row">
               {textDiff ? (
                 textDiff.is_identical ? (
-                  <span style={styles.identicalBadge}>✓ Файлы идентичны</span>
+                  <span className="diff-stat-pill diff-stat-pill--success">
+                    <Check size={13} strokeWidth={2.6} />
+                    <span>Файлы идентичны</span>
+                  </span>
                 ) : (
                   <>
-                    <span className="mono" style={styles.addBadge}>
+                    <span className="diff-stat-pill diff-stat-pill--mono diff-stat-pill--success">
                       +{textDiff.additions}
                     </span>
-                    <span className="mono" style={styles.delBadge}>
+                    <span className="diff-stat-pill diff-stat-pill--mono diff-stat-pill--error">
                       −{textDiff.deletions}
                     </span>
-                    <span style={styles.neutralBadge}>
-                      Всего строк: {textDiff.lines.length}
+                    <span className="diff-stat-pill diff-stat-pill--neutral">
+                      Строк: {textDiff.lines.length}
                     </span>
                   </>
                 )
               ) : (
-                <span style={styles.neutralBadge}>
+                <span className="diff-stat-pill diff-stat-pill--neutral">
                   {loading ? "Вычисляем diff…" : "Нет данных"}
                 </span>
               )}
             </div>
 
-            <div style={styles.toolbarControls}>
+            <div className="diff-controls-row">
               <button
                 type="button"
                 role="switch"
                 aria-checked={onlyChanges}
                 disabled={!textDiff || textDiff.is_identical}
                 onClick={() => setOnlyChanges((v) => !v)}
-                style={{
-                  ...styles.chipBtn,
-                  ...(onlyChanges ? styles.chipBtnActive : {}),
-                  opacity: !textDiff || textDiff.is_identical ? 0.5 : 1,
-                }}
+                className={`diff-chip-btn ${onlyChanges ? "is-active" : ""}`}
               >
-                Только изменения
+                {onlyChanges ? (
+                  <Check size={13} strokeWidth={2.5} />
+                ) : (
+                  <SlidersHorizontal size={13} strokeWidth={2} />
+                )}
+                <span>Изменения</span>
               </button>
               <button
                 type="button"
                 role="switch"
                 aria-checked={wrapLines}
                 onClick={() => setWrapLines((v) => !v)}
-                style={{
-                  ...styles.chipBtn,
-                  ...(wrapLines ? styles.chipBtnActive : {}),
-                }}
+                className={`diff-chip-btn ${wrapLines ? "is-active" : ""}`}
               >
-                Перенос строк
+                {wrapLines ? (
+                  <Check size={13} strokeWidth={2.5} />
+                ) : (
+                  <WrapText size={13} strokeWidth={2} />
+                )}
+                <span>Перенос</span>
               </button>
             </div>
           </div>
         ) : (
-          <div style={styles.toolbar}>
-            <div style={styles.badgesRow}>
+          <div className="diff-toolbar">
+            <div className="diff-badges-row">
               {DIR_FILTER_CHIPS.map((chip) => {
                 const active = dirFilter === chip.value;
                 return (
@@ -394,13 +1067,11 @@ export function DiffModal({
                     key={chip.value}
                     type="button"
                     onClick={() => setDirFilter(chip.value)}
-                    style={{
-                      ...styles.chipBtn,
-                      ...(active ? styles.chipBtnActive : {}),
-                    }}
+                    className={`diff-chip-btn ${active ? "is-active" : ""}`}
                   >
+                    {active && <Check size={12} strokeWidth={2.6} />}
                     <span>{chip.label}</span>
-                    <span className="mono" style={styles.chipCount}>
+                    <span className="diff-chip-count">
                       {dirCounts[chip.value]}
                     </span>
                   </button>
@@ -408,48 +1079,67 @@ export function DiffModal({
               })}
             </div>
 
-            <input
-              type="text"
-              value={pathFilter}
-              onChange={(e) => setPathFilter(e.target.value)}
-              placeholder="Фильтр по пути…"
-              style={styles.filterInput}
-            />
+            <div className="diff-filter-box">
+              <Search
+                size={14}
+                strokeWidth={2}
+                className="diff-filter-icon"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={pathFilter}
+                onChange={(e) => setPathFilter(e.target.value)}
+                placeholder="Фильтр по пути…"
+                className="diff-filter-input"
+              />
+            </div>
           </div>
         )}
 
         {/* Main Scrollable Content */}
-        <div style={styles.body}>
+        <div className="diff-body">
           {loading ? (
-            <div style={styles.centerBox}>
+            <div className="diff-center">
               {activeMode === "files"
                 ? "Сравнение содержимого файлов…"
                 : "Сравнение структуры каталогов…"}
             </div>
           ) : error ? (
-            <div role="alert" style={styles.errorBanner}>
-              <span>{error}</span>
+            <div role="alert" className="diff-alert">
+              <div className="diff-alert-main">
+                <AlertTriangle
+                  size={16}
+                  strokeWidth={2}
+                  style={{ flexShrink: 0, marginTop: 1 }}
+                />
+                <span>{error}</span>
+              </div>
               <button
                 type="button"
                 onClick={() => void loadDiff()}
-                style={styles.retryBtn}
+                className="diff-retry-btn"
               >
                 Повторить
               </button>
             </div>
           ) : activeMode === "files" ? (
             textDiff ? (
-              <div style={styles.diffViewport} className="mono">
+              <div className="diff-viewport">
                 {displayTextRows.length === 0 ? (
-                  <div style={styles.centerBox}>Файлы пусты.</div>
+                  <div className="diff-center">Файлы пусты.</div>
                 ) : (
                   displayTextRows.map((row) => {
                     if (row.type === "gap") {
                       return (
-                        <div key={row.key} style={styles.diffGapRow}>
-                          ⋯ скрыто без изменений:{" "}
-                          {pluralizeRu(row.skipped, "строка", "строки", "строк")}{" "}
-                          ⋯
+                        <div key={row.key} className="diff-gap-row">
+                          Скрыто без изменений:{" "}
+                          {pluralizeRu(
+                            row.skipped,
+                            "строка",
+                            "строки",
+                            "строк",
+                          )}
                         </div>
                       );
                     }
@@ -458,41 +1148,33 @@ export function DiffModal({
                     const isAdd = line.kind === "add";
                     const isDel = line.kind === "delete";
                     const prefix = isAdd ? "+" : isDel ? "-" : " ";
-
-                    const rowStyle: CSSProperties = {
-                      ...styles.diffLine,
-                      ...(isAdd
-                        ? styles.diffLineAdd
-                        : isDel
-                          ? styles.diffLineDel
-                          : styles.diffLineEqual),
-                    };
+                    const lineClass = isAdd
+                      ? "diff-line--add"
+                      : isDel
+                        ? "diff-line--del"
+                        : "diff-line--equal";
+                    const signClass = isAdd
+                      ? "diff-sign--add"
+                      : isDel
+                        ? "diff-sign--del"
+                        : "";
 
                     return (
-                      <div key={index} style={rowStyle}>
-                        <span style={styles.lineNum}>
+                      <div key={index} className={`diff-line ${lineClass}`}>
+                        <span className="diff-ln">
                           {line.left_line ?? ""}
                         </span>
-                        <span style={styles.lineNum}>
+                        <span className="diff-ln">
                           {line.right_line ?? ""}
                         </span>
-                        <span
-                          style={{
-                            ...styles.lineSign,
-                            color: isAdd
-                              ? "#3fb950"
-                              : isDel
-                                ? "var(--md-sys-color-error)"
-                                : "var(--md-sys-color-outline)",
-                          }}
-                        >
+                        <span className={`diff-sign ${signClass}`}>
                           {prefix}
                         </span>
                         <span
+                          className="diff-code"
                           style={{
-                            ...styles.lineContent,
                             whiteSpace: wrapLines ? "pre-wrap" : "pre",
-                            wordBreak: wrapLines ? "break-word" : "normal",
+                            overflowWrap: wrapLines ? "anywhere" : "normal",
                           }}
                         >
                           {line.content}
@@ -504,569 +1186,107 @@ export function DiffModal({
               </div>
             ) : null
           ) : filteredDirItems.length === 0 ? (
-            <div style={styles.centerBox}>
+            <div className="diff-center">
               {dirItems.length === 0
                 ? "Каталоги пусты."
                 : "Нет элементов, соответствующих выбранному фильтру."}
             </div>
           ) : (
-            <div style={styles.dirTableWrap}>
-              <table style={styles.dirTable}>
-                <thead>
-                  <tr>
-                    <th style={styles.th}>Относительный путь</th>
-                    <th style={{ ...styles.th, width: "136px" }}>Статус</th>
-                    <th style={{ ...styles.th, width: "96px", textAlign: "right" }}>
-                      Слева
-                    </th>
-                    <th style={{ ...styles.th, width: "96px", textAlign: "right" }}>
-                      Справа
-                    </th>
-                    <th style={{ ...styles.th, width: "100px", textAlign: "right" }}>
-                      Действие
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredDirItems.map((item) => {
-                    const canDiffFile =
-                      !item.is_dir && item.status === "modified";
-                    return (
-                      <tr
-                        key={item.relative_path}
-                        onClick={() => handleDirItemClick(item)}
-                        style={{
-                          ...styles.dirTr,
-                          cursor: canDiffFile ? "pointer" : "default",
-                        }}
+            <div className="diff-dir-list">
+              <div className="diff-dir-head" aria-hidden="true">
+                <span>Относительный путь</span>
+                <span>Статус</span>
+                <span style={{ textAlign: "right" }}>Слева</span>
+                <span style={{ textAlign: "right" }}>Справа</span>
+                <span style={{ textAlign: "right" }}>Действие</span>
+              </div>
+
+              {filteredDirItems.map((item) => {
+                const canDiffFile = !item.is_dir && item.status === "modified";
+                const leftSizeLabel =
+                  item.left_size !== null
+                    ? item.is_dir
+                      ? "Папка"
+                      : formatBytes(item.left_size)
+                    : "—";
+                const rightSizeLabel =
+                  item.right_size !== null
+                    ? item.is_dir
+                      ? "Папка"
+                      : formatBytes(item.right_size)
+                    : "—";
+
+                return (
+                  <div
+                    key={item.relative_path}
+                    onClick={() => handleDirItemClick(item)}
+                    className={`diff-dir-row ${canDiffFile ? "is-clickable" : ""}`}
+                  >
+                    <div className="diff-dir-path">
+                      <span
+                        className={`diff-dir-icon ${item.is_dir ? "diff-dir-icon--folder" : ""}`}
+                        aria-hidden="true"
                       >
-                        <td className="mono" style={styles.dirPathTd}>
-                          <span style={styles.dirIcon}>
-                            {item.is_dir ? "📁" : "📄"}
-                          </span>
-                          <span style={styles.dirPathText}>
-                            {item.relative_path}
-                          </span>
-                        </td>
-                        <td style={styles.td}>{renderStatusBadge(item.status)}</td>
-                        <td
-                          className="mono"
-                          style={{
-                            ...styles.td,
-                            textAlign: "right",
-                            color: "var(--md-sys-color-on-surface-variant)",
+                        {item.is_dir ? (
+                          <Folder size={16} strokeWidth={2} />
+                        ) : (
+                          <FileText size={16} strokeWidth={2} />
+                        )}
+                      </span>
+                      <span className="diff-dir-pathtext">
+                        {item.relative_path}
+                      </span>
+                    </div>
+
+                    <div className="diff-dir-status">
+                      {renderStatusBadge(item.status)}
+                    </div>
+
+                    <span className="diff-dir-size diff-dir-size--left">
+                      {leftSizeLabel}
+                    </span>
+
+                    <span className="diff-dir-size diff-dir-size--right">
+                      {rightSizeLabel}
+                    </span>
+
+                    <span className="diff-dir-sizes-mobile">
+                      {item.status === "left_only"
+                        ? leftSizeLabel
+                        : item.status === "right_only"
+                          ? rightSizeLabel
+                          : item.status === "same"
+                            ? leftSizeLabel
+                            : `${leftSizeLabel} / ${rightSizeLabel}`}
+                    </span>
+
+                    <div className="diff-dir-action">
+                      {canDiffFile ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDirItemClick(item);
                           }}
+                          className="diff-open-btn"
                         >
-                          {item.left_size !== null
-                            ? item.is_dir
-                              ? "Папка"
-                              : formatBytes(item.left_size)
-                            : "—"}
-                        </td>
-                        <td
-                          className="mono"
-                          style={{
-                            ...styles.td,
-                            textAlign: "right",
-                            color: "var(--md-sys-color-on-surface-variant)",
-                          }}
-                        >
-                          {item.right_size !== null
-                            ? item.is_dir
-                              ? "Папка"
-                              : formatBytes(item.right_size)
-                            : "—"}
-                        </td>
-                        <td style={{ ...styles.td, textAlign: "right" }}>
-                          {canDiffFile ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDirItemClick(item);
-                              }}
-                              style={styles.compareRowBtn}
-                            >
-                              Diff →
-                            </button>
-                          ) : (
-                            <span style={styles.mutedDash}>—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <FileDiff size={13} strokeWidth={2.2} />
+                          <span>Diff</span>
+                          <ChevronRight size={13} strokeWidth={2.2} />
+                        </button>
+                      ) : (
+                        <span className="diff-muted-dash">—</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
-        </div>
-
-        {/* Footer */}
-        <div style={styles.footer}>
-          <span style={styles.footerHint}>
-            {activeMode === "dirs"
-              ? "Нажмите на изменённый файл, чтобы открыть текстовый Diff"
-              : inlineFilePair
-                ? "Нажмите Esc или «К папкам», чтобы вернуться к дереву каталогов"
-                : "Сравнение строк: зелёный — добавлено, красный — удалено"}
-          </span>
-          <button type="button" onClick={onClose} style={styles.outlinedBtn}>
-            Закрыть
-          </button>
         </div>
       </div>
     </div>
   );
 }
-
-const styles: Record<string, CSSProperties> = {
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 70,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "12px",
-    background: "color-mix(in srgb, var(--md-sys-color-scrim) 70%, transparent)",
-    backdropFilter: "blur(6px)",
-  },
-  dialog: {
-    width: "100%",
-    maxWidth: "1040px",
-    height: "92dvh",
-    display: "flex",
-    flexDirection: "column",
-    background: "var(--md-sys-color-surface-container-high)",
-    color: "var(--md-sys-color-on-surface)",
-    borderRadius: "var(--md-sys-shape-corner-xl)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    boxShadow: "var(--md-sys-elevation-3)",
-    overflow: "hidden",
-  },
-  header: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "14px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  headerLeft: {
-    display: "flex",
-    alignItems: "center",
-    gap: "10px",
-    minWidth: 0,
-    flex: "1 1 0",
-  },
-  backBtn: {
-    height: "34px",
-    padding: "0 12px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-secondary-container)",
-    color: "var(--md-sys-color-on-secondary-container)",
-    fontSize: "12px",
-    fontWeight: 700,
-    cursor: "pointer",
-    flexShrink: 0,
-  },
-  titleBlock: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "2px",
-    minWidth: 0,
-  },
-  title: {
-    margin: 0,
-    fontSize: "16px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  subtitle: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  headerActions: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    flexShrink: 0,
-  },
-  iconBtn: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "36px",
-    height: "36px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-highest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    cursor: "pointer",
-  },
-  pathsStrip: {
-    flexShrink: 0,
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-    gap: "8px",
-    padding: "10px 20px",
-    background: "var(--md-sys-color-surface-container-low)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  pathPill: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    minWidth: 0,
-    padding: "6px 10px",
-    borderRadius: "var(--md-sys-shape-corner-sm)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  sideLabel: {
-    flexShrink: 0,
-    fontSize: "11px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-primary)",
-    textTransform: "uppercase",
-    letterSpacing: "0.04em",
-  },
-  pathValue: {
-    fontSize: "11.5px",
-    color: "var(--md-sys-color-on-surface-variant)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  toolbar: {
-    flexShrink: 0,
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "10px",
-    padding: "10px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  badgesRow: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: "6px",
-  },
-  toolbarControls: {
-    display: "flex",
-    alignItems: "center",
-    gap: "6px",
-  },
-  identicalBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    padding: "4px 12px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "color-mix(in srgb, #2ea043 18%, var(--md-sys-color-surface-container-lowest))",
-    border: "1px solid #2ea043",
-    color: "#3fb950",
-    fontSize: "12px",
-    fontWeight: 700,
-  },
-  addBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    padding: "3px 10px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "color-mix(in srgb, #2ea043 20%, var(--md-sys-color-surface-container-lowest))",
-    border: "1px solid #2ea043",
-    color: "#3fb950",
-    fontSize: "12px",
-    fontWeight: 700,
-  },
-  delBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    padding: "3px 10px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-error-container)",
-    border: "1px solid var(--md-sys-color-error)",
-    color: "var(--md-sys-color-on-error-container)",
-    fontSize: "12px",
-    fontWeight: 700,
-  },
-  neutralBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    padding: "3px 10px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-surface-container-highest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "12px",
-    fontWeight: 600,
-  },
-  chipBtn: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    height: "32px",
-    padding: "0 12px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "12px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  chipBtnActive: {
-    background: "var(--md-sys-color-primary-container)",
-    borderColor: "var(--md-sys-color-primary)",
-    color: "var(--md-sys-color-on-primary-container)",
-  },
-  chipCount: {
-    fontSize: "11px",
-    opacity: 0.85,
-  },
-  filterInput: {
-    width: "220px",
-    maxWidth: "100%",
-    height: "32px",
-    padding: "0 11px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline-variant)",
-    background: "var(--md-sys-color-surface-container-lowest)",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "12.5px",
-    outline: "none",
-  },
-  body: {
-    flex: "1 1 0",
-    minHeight: 0,
-    display: "flex",
-    flexDirection: "column",
-    overflow: "hidden",
-    background: "var(--md-sys-color-surface-container-lowest)",
-  },
-  centerBox: {
-    flex: "1 1 0",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "32px 16px",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "13.5px",
-    textAlign: "center",
-  },
-  errorBanner: {
-    margin: "16px 20px",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "12px 14px",
-    borderRadius: "var(--md-sys-shape-corner-md)",
-    background: "var(--md-sys-color-error-container)",
-    color: "var(--md-sys-color-on-error-container)",
-    border: "1px solid var(--md-sys-color-error)",
-    fontSize: "13px",
-  },
-  retryBtn: {
-    padding: "6px 14px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-on-error-container)",
-    background: "transparent",
-    color: "var(--md-sys-color-on-error-container)",
-    fontSize: "12px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-  diffViewport: {
-    flex: "1 1 0",
-    minHeight: 0,
-    overflow: "auto",
-    fontSize: "12.5px",
-    lineHeight: 1.55,
-  },
-  diffGapRow: {
-    padding: "5px 14px",
-    background: "var(--md-sys-color-surface-container)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    borderTop: "1px solid var(--md-sys-color-outline-variant)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-    fontSize: "11.5px",
-    textAlign: "center",
-  },
-  diffLine: {
-    display: "flex",
-    alignItems: "stretch",
-    minWidth: "100%",
-    borderLeft: "3px solid transparent",
-  },
-  diffLineEqual: {
-    background: "transparent",
-    color: "var(--md-sys-color-on-surface)",
-  },
-  diffLineAdd: {
-    background:
-      "color-mix(in srgb, #2ea043 16%, var(--md-sys-color-surface-container-lowest))",
-    borderLeftColor: "#2ea043",
-    color: "var(--md-sys-color-on-surface)",
-  },
-  diffLineDel: {
-    background:
-      "color-mix(in srgb, var(--md-sys-color-error) 16%, var(--md-sys-color-surface-container-lowest))",
-    borderLeftColor: "var(--md-sys-color-error)",
-    color: "var(--md-sys-color-on-surface)",
-  },
-  lineNum: {
-    flexShrink: 0,
-    width: "48px",
-    padding: "1px 8px 1px 6px",
-    textAlign: "right",
-    color: "var(--md-sys-color-on-surface-variant)",
-    opacity: 0.72,
-    userSelect: "none",
-    borderRight: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  lineSign: {
-    flexShrink: 0,
-    width: "22px",
-    textAlign: "center",
-    fontWeight: 700,
-    userSelect: "none",
-  },
-  lineContent: {
-    flex: "1 1 0",
-    padding: "1px 12px 1px 4px",
-  },
-  dirTableWrap: {
-    flex: "1 1 0",
-    minHeight: 0,
-    overflow: "auto",
-  },
-  dirTable: {
-    width: "100%",
-    borderCollapse: "collapse",
-    fontSize: "12.5px",
-  },
-  th: {
-    position: "sticky",
-    top: 0,
-    zIndex: 1,
-    padding: "9px 14px",
-    textAlign: "left",
-    fontSize: "11.5px",
-    fontWeight: 700,
-    color: "var(--md-sys-color-on-surface-variant)",
-    background: "var(--md-sys-color-surface-container)",
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  dirTr: {
-    borderBottom: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  dirPathTd: {
-    padding: "8px 14px",
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    color: "var(--md-sys-color-on-surface)",
-  },
-  dirIcon: {
-    flexShrink: 0,
-    fontSize: "14px",
-  },
-  dirPathText: {
-    wordBreak: "break-all",
-  },
-  td: {
-    padding: "8px 14px",
-    verticalAlign: "middle",
-  },
-  badgeModified: {
-    display: "inline-block",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-tertiary-container)",
-    color: "var(--md-sys-color-on-tertiary-container)",
-    fontSize: "11px",
-    fontWeight: 700,
-  },
-  badgeLeftOnly: {
-    display: "inline-block",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    fontSize: "11px",
-    fontWeight: 700,
-  },
-  badgeRightOnly: {
-    display: "inline-block",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-secondary-container)",
-    color: "var(--md-sys-color-on-secondary-container)",
-    fontSize: "11px",
-    fontWeight: 700,
-  },
-  badgeSame: {
-    display: "inline-block",
-    padding: "2px 9px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    background: "var(--md-sys-color-surface-container-highest)",
-    color: "var(--md-sys-color-on-surface-variant)",
-    fontSize: "11px",
-    fontWeight: 600,
-  },
-  compareRowBtn: {
-    height: "28px",
-    padding: "0 11px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "none",
-    background: "var(--md-sys-color-primary-container)",
-    color: "var(--md-sys-color-on-primary-container)",
-    fontSize: "11.5px",
-    fontWeight: 700,
-    cursor: "pointer",
-  },
-  mutedDash: {
-    color: "var(--md-sys-color-on-surface-variant)",
-    opacity: 0.6,
-  },
-  footer: {
-    flexShrink: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    padding: "12px 20px",
-    background: "var(--md-sys-color-surface-container)",
-    borderTop: "1px solid var(--md-sys-color-outline-variant)",
-  },
-  footerHint: {
-    fontSize: "12px",
-    color: "var(--md-sys-color-on-surface-variant)",
-  },
-  outlinedBtn: {
-    height: "38px",
-    padding: "0 20px",
-    borderRadius: "var(--md-sys-shape-corner-full)",
-    border: "1px solid var(--md-sys-color-outline)",
-    background: "transparent",
-    color: "var(--md-sys-color-on-surface)",
-    fontSize: "13px",
-    fontWeight: 600,
-    cursor: "pointer",
-  },
-};
 
 export default DiffModal;

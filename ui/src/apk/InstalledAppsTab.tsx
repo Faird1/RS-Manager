@@ -1,4 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Check,
+  Download,
+  Package,
+  RefreshCw,
+  Search,
+  Smartphone,
+  X,
+} from "lucide-react";
 import { copy_entries, list_installed_apks } from "../api";
 import type { InstalledAppEntry } from "../types";
 import { formatApiError, formatBytes, formatOpStats } from "../utils/format";
@@ -108,13 +119,28 @@ export function InstalledAppsTab({
       {/* Search & Filter Controls */}
       <section className="apks-card apks-card--compact">
         <div className="apks-installed-controls">
-          <input
-            type="text"
-            className="apks-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск по названию, пакету или пути APK..."
-          />
+          <div className="apks-search-wrap">
+            <span className="apks-search-icon" aria-hidden="true">
+              <Search size={15} />
+            </span>
+            <input
+              type="text"
+              className="apks-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Поиск по названию, пакету или пути..."
+            />
+            {query && (
+              <button
+                type="button"
+                className="apks-search-clear"
+                onClick={() => setQuery("")}
+                aria-label="Очистить поиск"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
 
           <div className="apks-row-gap">
             <select
@@ -129,37 +155,41 @@ export function InstalledAppsTab({
 
             <button
               type="button"
-              className="apks-btn-outlined"
+              className="apks-btn-outlined apks-btn-xs"
               disabled={loading}
               onClick={() => void loadApps()}
             >
-              Обновить
+              <RefreshCw size={14} />
+              <span>Обновить</span>
             </button>
           </div>
         </div>
 
         <div className="apks-installed-bar">
-          <div className="apks-chip-wrap">
+          <div className="apks-chip-strip">
             <button
               type="button"
               className={`apks-chip ${filterKind === "all" ? "is-selected" : ""}`}
               onClick={() => setFilterKind("all")}
             >
-              Все ({counts.all})
+              {filterKind === "all" && <Check size={13} />}
+              <span>Все ({counts.all})</span>
             </button>
             <button
               type="button"
               className={`apks-chip ${filterKind === "user" ? "is-selected" : ""}`}
               onClick={() => setFilterKind("user")}
             >
-              Пользовательские ({counts.user})
+              {filterKind === "user" && <Check size={13} />}
+              <span>Пользовательские ({counts.user})</span>
             </button>
             <button
               type="button"
               className={`apks-chip ${filterKind === "system" ? "is-selected" : ""}`}
               onClick={() => setFilterKind("system")}
             >
-              Системные ({counts.system})
+              {filterKind === "system" && <Check size={13} />}
+              <span>Системные ({counts.system})</span>
             </button>
           </div>
 
@@ -173,8 +203,8 @@ export function InstalledAppsTab({
           </label>
         </div>
 
-        <div className="apks-target-hint mono">
-          Папка извлечения (панель): {targetPaneDir || "—"}
+        <div className="apks-target-hint mono" title={targetPaneDir || ""}>
+          Папка извлечения: {targetPaneDir || "—"}
         </div>
       </section>
 
@@ -187,7 +217,10 @@ export function InstalledAppsTab({
       ) : error ? (
         <div className="apks-state-box">
           <div className="apks-error-banner">
-            <strong>Не удалось получить список приложений</strong>
+            <div className="apks-error-title">
+              <AlertCircle size={16} />
+              <span>Не удалось получить список приложений</span>
+            </div>
             <div>{error}</div>
           </div>
           <button
@@ -195,11 +228,13 @@ export function InstalledAppsTab({
             className="apks-btn-tonal"
             onClick={() => void loadApps()}
           >
-            Повторить
+            <RefreshCw size={15} />
+            <span>Повторить</span>
           </button>
         </div>
       ) : filteredApps.length === 0 ? (
         <div className="apks-state-box">
+          <Smartphone size={28} className="apks-card-title-icon" />
           <div className="apks-state-title">Установленные APK не найдены</div>
           <div className="apks-state-sub">
             {apps.length === 0
@@ -216,46 +251,62 @@ export function InstalledAppsTab({
                 key={`${app.package_name}-${app.apk_path}`}
                 className="apks-app-card"
               >
-                <div className="apks-app-main">
-                  <div className="apks-app-title-row">
-                    <strong className="apks-app-name">
-                      {app.label || app.package_name}
-                    </strong>
-                    <span
-                      className={`apks-badge ${
-                        app.is_system
-                          ? "apks-badge--secondary"
-                          : "apks-badge--primary"
-                      }`}
-                    >
-                      {app.is_system ? "Системное" : "Пользовательское"}
-                    </span>
-                    <span className="apks-badge apks-badge--muted mono">
-                      {formatBytes(app.size)}
-                    </span>
+                <div className="apks-app-leading">
+                  <div
+                    className={`apks-app-avatar ${
+                      app.is_system ? "apks-app-avatar--system" : ""
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {app.is_system ? (
+                      <Smartphone size={19} strokeWidth={1.9} />
+                    ) : (
+                      <Package size={19} strokeWidth={1.9} />
+                    )}
                   </div>
+                  <div className="apks-app-main">
+                    <div className="apks-app-title-row">
+                      <strong className="apks-app-name">
+                        {app.label || app.package_name}
+                      </strong>
+                      <span
+                        className={`apks-badge ${
+                          app.is_system
+                            ? "apks-badge--secondary"
+                            : "apks-badge--primary"
+                        }`}
+                      >
+                        {app.is_system ? "Системное" : "Пользовательское"}
+                      </span>
+                      <span className="apks-badge apks-badge--muted mono">
+                        {formatBytes(app.size)}
+                      </span>
+                    </div>
 
-                  <div className="apks-app-pkg mono">{app.package_name}</div>
-                  <div className="apks-app-path mono" title={app.apk_path}>
-                    {app.apk_path}
+                    <div className="apks-app-pkg mono">{app.package_name}</div>
+                    <div className="apks-app-path mono" title={app.apk_path}>
+                      {app.apk_path}
+                    </div>
                   </div>
                 </div>
 
                 <div className="apks-app-actions">
                   <button
                     type="button"
-                    className="apks-btn-filled"
+                    className="apks-btn-filled apks-btn-xs"
                     onClick={() => onOpenInStudio(app.apk_path)}
                   >
-                    Открыть в APK Студии
+                    <ArrowUpRight size={15} />
+                    <span>В Студию</span>
                   </button>
                   <button
                     type="button"
-                    className="apks-btn-tonal"
+                    className="apks-btn-tonal apks-btn-xs"
                     disabled={busy || !targetPaneDir}
                     onClick={() => void handleExtractApk(app)}
                   >
-                    {busy ? "Извлечение..." : "Извлечь APK в панель"}
+                    <Download size={15} />
+                    <span>{busy ? "Извлечение..." : "Извлечь APK"}</span>
                   </button>
                 </div>
               </article>
