@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 import {
-  Bug,
   Check,
   Monitor,
   Moon,
@@ -30,7 +29,6 @@ export interface SettingsModalProps {
   themeMode: ThemeMode;
   themeSeed: ThemeSeed;
   rootMode: boolean;
-  debugToolsEnabled?: boolean;
   systemMaterialYouAvailable?: boolean;
   systemSeedHex?: string | null;
   privilegeMode?: SettingsPrivilegeMode;
@@ -39,7 +37,6 @@ export interface SettingsModalProps {
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangeThemeSeed: (seed: ThemeSeed) => void;
   onToggleRootMode: (enabled: boolean) => void;
-  onToggleDebugTools?: (enabled: boolean) => void;
   onSelectPrivilegeMode?: (mode: SettingsPrivilegeMode) => void;
   onRequestShizuku?: () => void;
 }
@@ -79,7 +76,6 @@ export function SettingsModal({
   themeMode,
   themeSeed,
   rootMode,
-  debugToolsEnabled = false,
   systemMaterialYouAvailable = false,
   systemSeedHex = null,
   privilegeMode,
@@ -88,7 +84,6 @@ export function SettingsModal({
   onChangeThemeMode,
   onChangeThemeSeed,
   onToggleRootMode,
-  onToggleDebugTools,
   onSelectPrivilegeMode,
   onRequestShizuku,
 }: SettingsModalProps) {
@@ -425,39 +420,6 @@ export function SettingsModal({
                   <span className="md3-switch__thumb" />
                 </button>
               </div>
-            </div>
-          </section>
-
-          {/* Developer Tools */}
-          <section className="md3-settings-section">
-            <span className="md3-settings-label">Отладка</span>
-
-            <div className="md3-settings-switch-card">
-              <div className="md3-settings-switch-lead">
-                <span className="md3-settings-switch-icon" aria-hidden="true">
-                  <Bug size={17} strokeWidth={2} />
-                </span>
-                <div>
-                  <div className="md3-settings-label">
-                    Eruda DevTools (Отладка на телефоне)
-                  </div>
-                  <p className="md3-settings-hint">
-                    Встроенная мобильная консоль, DOM-инспектор и лог ошибок
-                    прямо в приложении
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={debugToolsEnabled}
-                aria-label="Eruda DevTools (Отладка на телефоне)"
-                disabled={!onToggleDebugTools}
-                className={`md3-switch ${debugToolsEnabled ? "is-checked" : ""}`}
-                onClick={() => onToggleDebugTools?.(!debugToolsEnabled)}
-              >
-                <span className="md3-switch__thumb" />
-              </button>
             </div>
           </section>
 

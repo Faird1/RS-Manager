@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use md5::Digest as _;
 use regex::Regex;
@@ -16,11 +18,28 @@ use crate::models::{
     BatchRenamePreviewItem, BatchRenameRule, DiffLine, DirDiffItem, EntryProperties, FileChecksums,
     FileEntry, OpStats, SearchHit, SearchQuery, TextDiffResult,
 };
+use crate::security;
 
 const DEFAULT_MAX_SEARCH_RESULTS: usize = 500;
+const MAX_SEARCH_RESULTS_CAP: usize = 10_000;
 const HASH_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_CONTENT_SEARCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_HEX_SEARCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DIFF_TEXT_FILE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WALK_DEPTH: usize = 128;
+const MAX_BATCH_RENAME_WIDTH: usize = 32;
+const MAX_ARCHIVE_SEARCH_ENTRIES: usize = 100_000;
+const MAX_SEARCH_LINE_BYTES: usize = 256 * 1024;
 const MAX_SNIPPET_CHARS: usize = 200;
+const ROOT_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
+const ROOT_HELPER_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const TRUSTED_SU_PATHS: &[&str] = &[
+    "/system/bin/su",
+    "/system/xbin/su",
+    "/sbin/su",
+    "/usr/bin/su",
+    "/bin/su",
+];
 
 /// Previews a batch rename operation over `paths` using `rule`.
 ///
@@ -192,8 +211,13 @@ pub fn batch_rename_apply(
 
         // Phase 1: move every source to a unique temporary sibling path.
         for (idx, (orig, dest, is_real_dir, size)) in active_moves.into_iter().enumerate() {
-            let tmp = unique_temp_sibling(&orig, pid, idx)?;
+            let tmp = unique_temp_sibling(&orig, pid, idx, is_real_dir)?;
             if let Err(err) = fs::rename(&orig, &tmp) {
+                if is_real_dir {
+                    let _ = fs::remove_dir(&tmp);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
                 // Roll back any staged renames from Phase 1.
                 for (prev_orig, prev_tmp, _, _, _) in staged.into_iter().rev() {
                     let _ = fs::rename(&prev_tmp, &prev_orig);
@@ -265,7 +289,7 @@ pub fn get_entry_properties(
         let mut files = 0usize;
         let mut dirs = 0usize;
         let mut bytes = 0u64;
-        accumulate_dir_stats(p, &mut files, &mut dirs, &mut bytes);
+        accumulate_dir_stats(p, 0, &mut files, &mut dirs, &mut bytes);
         (files, dirs, bytes)
     } else {
         (1, 0, lmeta.len())
@@ -306,7 +330,7 @@ pub fn set_permissions(
     let p = Path::new(path);
     fs::symlink_metadata(p).map_err(|e| map_io_err(e, p))?;
 
-    apply_permissions_recursive(p, mode, recursive)?;
+    apply_permissions_recursive(p, mode, recursive, 0)?;
     entry_from_path(p)
 }
 
@@ -363,7 +387,10 @@ pub fn search_entries(query: &SearchQuery) -> Result<Vec<SearchHit>, CoreError> 
         )));
     }
 
-    let max_results = query.max_results.unwrap_or(DEFAULT_MAX_SEARCH_RESULTS);
+    let max_results = query
+        .max_results
+        .unwrap_or(DEFAULT_MAX_SEARCH_RESULTS)
+        .min(MAX_SEARCH_RESULTS_CAP);
     if max_results == 0 {
         return Ok(Vec::new());
     }
@@ -395,7 +422,7 @@ pub fn search_entries(query: &SearchQuery) -> Result<Vec<SearchHit>, CoreError> 
     };
 
     let mut hits = Vec::new();
-    walk_search(root, &ctx, &mut hits);
+    walk_search(root, &ctx, 0, &mut hits);
     Ok(hits)
 }
 
@@ -459,8 +486,8 @@ pub fn diff_directories(left_dir: &str, right_dir: &str) -> Result<Vec<DirDiffIt
 
     let mut left_map = BTreeMap::new();
     let mut right_map = BTreeMap::new();
-    collect_dir_snapshot(&left_root, &left_root, &mut left_map)?;
-    collect_dir_snapshot(&right_root, &right_root, &mut right_map)?;
+    collect_dir_snapshot(&left_root, &left_root, 0, &mut left_map)?;
+    collect_dir_snapshot(&right_root, &right_root, 0, &mut right_map)?;
 
     let mut all_paths: BTreeSet<String> = BTreeSet::new();
     all_paths.extend(left_map.keys().cloned());
@@ -511,6 +538,14 @@ pub fn diff_directories(left_dir: &str, right_dir: &str) -> Result<Vec<DirDiffIt
                         right_size: Some(r.size),
                         is_dir: false,
                     });
+                } else if !l.is_file || !r.is_file {
+                    items.push(DirDiffItem {
+                        relative_path: rel,
+                        status: "modified".to_string(),
+                        left_size: Some(l.size),
+                        right_size: Some(r.size),
+                        is_dir: false,
+                    });
                 } else {
                     let same = if l.size != r.size {
                         false
@@ -533,6 +568,58 @@ pub fn diff_directories(left_dir: &str, right_dir: &str) -> Result<Vec<DirDiffIt
     Ok(items)
 }
 
+fn resolve_trusted_su_binary() -> PathBuf {
+    for candidate in TRUSTED_SU_PATHS {
+        let path = Path::new(candidate);
+        if fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return path.to_path_buf();
+        }
+    }
+    PathBuf::from("su")
+}
+
+fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut truncated = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < max_bytes {
+                        let keep = (max_bytes - captured.len()).min(n);
+                        captured.extend_from_slice(&buf[..keep]);
+                        if keep < n {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send((captured, truncated));
+    });
+    rx
+}
+
+fn format_bounded_output(bytes: Vec<u8>, truncated: bool) -> String {
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        if !text.ends_with('\n') && !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("[output truncated at 2 MiB limit]");
+    }
+    text
+}
+
 /// Executes a command via `su -c <cmd>` for Root mode operations.
 pub fn run_root_helper(cmd: &str) -> Result<String, CoreError> {
     if cmd.trim().is_empty() {
@@ -540,12 +627,25 @@ pub fn run_root_helper(cmd: &str) -> Result<String, CoreError> {
             "Root command cannot be empty".to_string(),
         ));
     }
+    if cmd.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Root command cannot contain null bytes".to_string(),
+        ));
+    }
+    if crate::vfs::get_privilege_mode() != "root" {
+        return Err(CoreError::PermissionDenied(
+            "Root helper requires privilege mode 'root'".to_string(),
+        ));
+    }
 
-    let output = Command::new("su")
+    let su_bin = resolve_trusted_su_binary();
+    let mut child = Command::new(&su_bin)
         .arg("-c")
         .arg(cmd)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| match err.kind() {
             ErrorKind::NotFound => CoreError::Unsupported(
                 "Root helper 'su' is not available on this system".to_string(),
@@ -556,14 +656,70 @@ pub fn run_root_helper(cmd: &str) -> Result<String, CoreError> {
             _ => CoreError::Io(err),
         })?;
 
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let stdout_rx = child
+        .stdout
+        .take()
+        .map(|s| spawn_bounded_pipe_reader(s, ROOT_HELPER_MAX_OUTPUT_BYTES));
+    let stderr_rx = child
+        .stderr
+        .take()
+        .map(|s| spawn_bounded_pipe_reader(s, ROOT_HELPER_MAX_OUTPUT_BYTES));
+
+    let deadline = Instant::now() + ROOT_HELPER_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CoreError::PermissionDenied(format!(
+                        "su command timed out after {} seconds",
+                        ROOT_HELPER_TIMEOUT.as_secs()
+                    )));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CoreError::Io(err));
+            }
+        }
+    };
+
+    let collect_pipe = |rx_opt: Option<mpsc::Receiver<(Vec<u8>, bool)>>| -> (String, bool) {
+        let Some(rx) = rx_opt else {
+            return (String::new(), false);
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining.min(Duration::from_secs(2))) {
+            Ok((bytes, truncated)) => (format_bounded_output(bytes, truncated), false),
+            Err(_) => (String::new(), true),
+        }
+    };
+
+    let (stdout, stdout_timed_out) = collect_pipe(stdout_rx);
+    let (stderr, stderr_timed_out) = collect_pipe(stderr_rx);
+
+    if stdout_timed_out || stderr_timed_out {
+        return Err(CoreError::PermissionDenied(format!(
+            "su command output stream timed out after {} seconds",
+            ROOT_HELPER_TIMEOUT.as_secs()
+        )));
+    }
+
+    if status.success() {
+        Ok(stdout)
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() { stderr } else { stdout };
-        let code = output
-            .status
+        let stderr_trim = stderr.trim();
+        let stdout_trim = stdout.trim();
+        let detail = if !stderr_trim.is_empty() {
+            stderr_trim
+        } else {
+            stdout_trim
+        };
+        let code = status
             .code()
             .map(|c| c.to_string())
             .unwrap_or_else(|| "signal".to_string());
@@ -669,7 +825,10 @@ fn expand_num_placeholders(input: &str, counter: usize) -> String {
                 let zero_pad = spec.starts_with('0');
                 let digits = spec.trim_start_matches('0');
                 if !spec.is_empty() && spec.chars().all(|c| c.is_ascii_digit()) {
-                    let width = spec.parse::<usize>().unwrap_or(0);
+                    let width = spec
+                        .parse::<usize>()
+                        .unwrap_or(MAX_BATCH_RENAME_WIDTH)
+                        .min(MAX_BATCH_RENAME_WIDTH);
                     if zero_pad || digits.is_empty() {
                         let _ = write!(out, "{counter:0width$}");
                     } else {
@@ -751,12 +910,32 @@ fn current_utc_yyyymmdd() -> String {
     format!("{year:04}{m:02}{d:02}")
 }
 
-fn unique_temp_sibling(orig: &Path, pid: u32, idx: usize) -> Result<PathBuf, CoreError> {
-    let parent = orig.parent().unwrap_or_else(|| Path::new(""));
-    for attempt in 0u32..10_000 {
-        let candidate = parent.join(format!(".rs_batch_tmp_{pid}_{idx}_{attempt}"));
-        if fs::symlink_metadata(&candidate).is_err() {
-            return Ok(candidate);
+fn unique_temp_sibling(
+    orig: &Path,
+    pid: u32,
+    idx: usize,
+    is_real_dir: bool,
+) -> Result<PathBuf, CoreError> {
+    let parent = orig
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for _ in 0u32..64 {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".rs_batch_tmp_{pid}_{idx}_{token}"));
+        let create_res = if is_real_dir {
+            fs::create_dir(&candidate)
+        } else {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+                .map(|_| ())
+        };
+        match create_res {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(e, &candidate)),
         }
     }
     Err(CoreError::AlreadyExists(format!(
@@ -781,9 +960,9 @@ fn validate_entry_name(name: &str) -> Result<(), CoreError> {
             "Invalid entry name: '{name}'"
         )));
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if name.contains('/') || name.contains('\\') || security::contains_control_chars(name) {
         return Err(CoreError::InvalidInput(format!(
-            "Entry name cannot contain path separators or NUL bytes: '{name}'"
+            "Entry name cannot contain path separators or control characters: '{name}'"
         )));
     }
     Ok(())
@@ -793,7 +972,16 @@ fn validate_entry_name(name: &str) -> Result<(), CoreError> {
 // Internal helpers — Properties, Checksums, Permissions
 // ---------------------------------------------------------------------------
 
-fn accumulate_dir_stats(dir: &Path, files: &mut usize, dirs: &mut usize, bytes: &mut u64) {
+fn accumulate_dir_stats(
+    dir: &Path,
+    depth: usize,
+    files: &mut usize,
+    dirs: &mut usize,
+    bytes: &mut u64,
+) {
+    if depth >= MAX_WALK_DEPTH {
+        return;
+    }
     let Ok(read_dir) = fs::read_dir(dir) else {
         return;
     };
@@ -807,7 +995,7 @@ fn accumulate_dir_stats(dir: &Path, files: &mut usize, dirs: &mut usize, bytes: 
             *bytes += meta.len();
         } else if meta.is_dir() {
             *dirs += 1;
-            accumulate_dir_stats(&child, files, dirs, bytes);
+            accumulate_dir_stats(&child, depth + 1, files, dirs, bytes);
         } else {
             *files += 1;
             *bytes += meta.len();
@@ -840,7 +1028,24 @@ fn extract_unix_ids_and_octal(meta: &Metadata) -> (String, Option<u32>, Option<u
 }
 
 fn compute_file_checksums(path: &Path) -> Result<FileChecksums, CoreError> {
+    let lmeta = fs::symlink_metadata(path).map_err(|e| map_io_err(e, path))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Refusing to hash non-regular file: {}",
+            path.display()
+        )));
+    }
     let mut file = File::open(path).map_err(|e| map_io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| map_io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Refusing to hash non-regular file: {}",
+            path.display()
+        )));
+    }
     let mut buf = vec![0u8; HASH_BUFFER_SIZE];
 
     let mut crc = crc32fast::Hasher::new();
@@ -873,7 +1078,24 @@ fn compute_file_checksums(path: &Path) -> Result<FileChecksums, CoreError> {
 }
 
 fn compute_sha256_bytes(path: &Path) -> Result<[u8; 32], CoreError> {
+    let lmeta = fs::symlink_metadata(path).map_err(|e| map_io_err(e, path))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Refusing to hash non-regular file: {}",
+            path.display()
+        )));
+    }
     let mut file = File::open(path).map_err(|e| map_io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| map_io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Refusing to hash non-regular file: {}",
+            path.display()
+        )));
+    }
     let mut buf = vec![0u8; HASH_BUFFER_SIZE];
     let mut hasher = sha2::Sha256::new();
     loop {
@@ -905,7 +1127,15 @@ fn parse_octal_mode(raw: &str) -> Result<u32, CoreError> {
         .map_err(|e| CoreError::InvalidInput(format!("Invalid octal permission mode '{raw}': {e}")))
 }
 
-fn apply_permissions_recursive(path: &Path, mode: u32, recursive: bool) -> Result<(), CoreError> {
+fn apply_permissions_recursive(
+    path: &Path,
+    mode: u32,
+    recursive: bool,
+    depth: usize,
+) -> Result<(), CoreError> {
+    if depth >= MAX_WALK_DEPTH {
+        return Ok(());
+    }
     let lmeta = fs::symlink_metadata(path).map_err(|e| map_io_err(e, path))?;
     if lmeta.file_type().is_symlink() {
         // Never dereference symlinks during chmod.
@@ -921,7 +1151,7 @@ fn apply_permissions_recursive(path: &Path, mode: u32, recursive: bool) -> Resul
         let read_dir = fs::read_dir(path).map_err(|e| map_io_err(e, path))?;
         for item in read_dir {
             let entry = item.map_err(|e| map_io_err(e, path))?;
-            apply_permissions_recursive(&entry.path(), mode, true)?;
+            apply_permissions_recursive(&entry.path(), mode, true, depth + 1)?;
         }
 
         if !dir_stays_accessible {
@@ -1077,8 +1307,8 @@ fn parse_hex_query(raw: &str) -> Result<Vec<u8>, CoreError> {
     Ok(bytes)
 }
 
-fn walk_search(dir: &Path, ctx: &SearchContext, hits: &mut Vec<SearchHit>) {
-    if hits.len() >= ctx.max_results {
+fn walk_search(dir: &Path, ctx: &SearchContext, depth: usize, hits: &mut Vec<SearchHit>) {
+    if hits.len() >= ctx.max_results || depth >= MAX_WALK_DEPTH {
         return;
     }
 
@@ -1127,7 +1357,7 @@ fn walk_search(dir: &Path, ctx: &SearchContext, hits: &mut Vec<SearchHit>) {
                     });
                 }
             }
-            walk_search(&child_path, ctx, hits);
+            walk_search(&child_path, ctx, depth + 1, hits);
             continue;
         }
 
@@ -1151,7 +1381,7 @@ fn walk_search(dir: &Path, ctx: &SearchContext, hits: &mut Vec<SearchHit>) {
 
             if body_ok {
                 if let Some(needle) = &ctx.hex_needle {
-                    if is_real_file {
+                    if is_real_file && lmeta.len() <= MAX_HEX_SEARCH_FILE_BYTES {
                         if let Some(hex_snip) = search_file_hex(&child_path, needle) {
                             if snippet.is_none() {
                                 snippet = Some(hex_snip);
@@ -1204,13 +1434,19 @@ fn is_zip_or_apk_path(path: &Path) -> bool {
 
 fn search_file_content(path: &Path, matcher: &ContentMatcher) -> Option<(usize, String)> {
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut reader = BufReader::new(file.take(MAX_CONTENT_SEARCH_FILE_BYTES));
     let mut raw_line = Vec::new();
     let mut line_no = 0usize;
 
     loop {
         raw_line.clear();
-        let n = reader.read_until(b'\n', &mut raw_line).ok()?;
+        let n = (&mut reader)
+            .take(MAX_SEARCH_LINE_BYTES as u64)
+            .read_until(b'\n', &mut raw_line)
+            .ok()?;
         if n == 0 {
             break;
         }
@@ -1238,15 +1474,19 @@ fn search_file_hex(path: &Path, needle: &[u8]) -> Option<String> {
         return None;
     }
 
-    let mut file = File::open(path).ok()?;
-    let chunk_size = HASH_BUFFER_SIZE.max(needle.len() * 2);
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut limited = file.take(MAX_HEX_SEARCH_FILE_BYTES);
+    let chunk_size = HASH_BUFFER_SIZE.max(needle.len().saturating_mul(2));
     let overlap = needle.len().saturating_sub(1);
     let mut read_buf = vec![0u8; chunk_size];
-    let mut window = Vec::with_capacity(chunk_size + overlap);
+    let mut window = Vec::with_capacity(chunk_size.saturating_add(overlap));
     let mut window_start_offset: u64 = 0;
 
     loop {
-        let n = file.read(&mut read_buf).ok()?;
+        let n = limited.read(&mut read_buf).ok()?;
         if n == 0 {
             break;
         }
@@ -1318,15 +1558,17 @@ fn search_zip_archive_entries(archive_path: &Path, ctx: &SearchContext, hits: &m
         .map(|m| extract_modified_unix(&m))
         .unwrap_or(0);
 
-    for i in 0..archive.len() {
+    for i in 0..archive.len().min(MAX_ARCHIVE_SEARCH_ENTRIES) {
         if hits.len() >= ctx.max_results {
             break;
         }
-        let Ok(zip_entry) = archive.by_index(i) else {
+        let Ok(zip_entry) = archive.by_index_raw(i) else {
             continue;
         };
 
-        let raw_inner = zip_entry.name();
+        let Ok(raw_inner) = zip_entry.name() else {
+            continue;
+        };
         let trimmed = raw_inner.trim_end_matches('/');
         if trimmed.is_empty() {
             continue;
@@ -1392,6 +1634,11 @@ fn read_utf8_text_file(path: &Path) -> Result<String, CoreError> {
     if path.as_os_str().is_empty() {
         return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
     }
+    if path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
     let meta = fs::metadata(path).map_err(|e| map_io_err(e, path))?;
     if meta.is_dir() {
         return Err(CoreError::InvalidInput(format!(
@@ -1399,7 +1646,30 @@ fn read_utf8_text_file(path: &Path) -> Result<String, CoreError> {
             path.display()
         )));
     }
-    let bytes = fs::read(path).map_err(|e| map_io_err(e, path))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot diff non-regular file as text file: {}",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_DIFF_TEXT_FILE_BYTES as u64 {
+        return Err(CoreError::FileTooLarge {
+            size: meta.len(),
+            limit: MAX_DIFF_TEXT_FILE_BYTES,
+        });
+    }
+    let file = File::open(path).map_err(|e| map_io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| map_io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot diff non-regular file as text file: {}",
+            path.display()
+        )));
+    }
+    let bytes = security::read_limited(file, MAX_DIFF_TEXT_FILE_BYTES)?;
     if bytes.contains(&0) {
         return Err(CoreError::BinaryFile(path.to_string_lossy().into_owned()));
     }
@@ -1428,14 +1698,19 @@ struct DirSnapshotEntry {
     abs_path: PathBuf,
     is_dir: bool,
     is_symlink: bool,
+    is_file: bool,
     size: u64,
 }
 
 fn collect_dir_snapshot(
     root: &Path,
     current: &Path,
+    depth: usize,
     out: &mut BTreeMap<String, DirSnapshotEntry>,
 ) -> Result<(), CoreError> {
+    if depth >= MAX_WALK_DEPTH {
+        return Ok(());
+    }
     let read_dir = fs::read_dir(current).map_err(|e| map_io_err(e, current))?;
     for item in read_dir {
         let entry = item.map_err(|e| map_io_err(e, current))?;
@@ -1443,6 +1718,7 @@ fn collect_dir_snapshot(
         let lmeta = fs::symlink_metadata(&child_path).map_err(|e| map_io_err(e, &child_path))?;
         let is_symlink = lmeta.file_type().is_symlink();
         let is_dir = lmeta.is_dir() && !is_symlink;
+        let is_file = lmeta.is_file() && !is_symlink;
 
         let rel_path = child_path
             .strip_prefix(root)
@@ -1456,12 +1732,13 @@ fn collect_dir_snapshot(
                 abs_path: child_path.clone(),
                 is_dir,
                 is_symlink,
+                is_file,
                 size: if is_dir { 0 } else { lmeta.len() },
             },
         );
 
         if is_dir {
-            collect_dir_snapshot(root, &child_path, out)?;
+            collect_dir_snapshot(root, &child_path, depth + 1, out)?;
         }
     }
     Ok(())

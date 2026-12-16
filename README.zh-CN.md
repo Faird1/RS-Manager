@@ -58,7 +58,7 @@ RS Manager 在单一跨平台代码库中整合了双栏文件系统管理、压
 - **纯 Rust SQLite3 检查器**：直接解析 SQLite3 B-tree 文件结构以浏览表结构与分页记录，不依赖 `libsqlite3` 原生 C 库。
 - **媒体与字体预览器**：内置图片、音频、视频以及字体文件（`.ttf`、`.otf`、`.woff`、`.woff2`）预览。
 - **开发者工具箱**：离线编解码、哈希与格式化工具，支持 Base64、HEX、URL 编解码，`MD5`、`SHA-1`、`SHA-256`、`CRC32`，JSON 格式化/压缩、Unicode 转义/反转义与 Unix 时间戳解析。
-- **网络、Wi-Fi 传输与终端**：通过 `net://` 挂载已保存的 WebDAV 与 FTP 连接，内置本地 Wi-Fi HTTP 文件传输服务，以及支持普通、Shizuku 和 Root（`su`）模式的交互式 Shell 终端。
+- **网络、Wi-Fi 传输与终端**：通过 `net://` 挂载已保存的 WebDAV 与 FTP 连接，内置受单次会话认证 PIN/令牌（`rsmanager`）保护的局域网 Wi-Fi HTTP 文件传输服务，以及支持普通、Shizuku 和 Root（`su`）模式的交互式 Shell 终端。
 
 ### 高权限访问
 
@@ -73,17 +73,19 @@ RS Manager 在单一跨平台代码库中整合了双栏文件系统管理、压
 ```text
 RS-Manager/
 ├── Cargo.toml                      # 根 Cargo 工作区（包含 rs-core、rs-preview；排除 rs-tauri）
+├── SECURITY.md                     # 安全策略、威胁模型与发布校验指南
 ├── crates/
-│   ├── rs-core/                    # 纯 Rust 核心库（vfs、apk、editors、models、error）
+│   ├── rs-core/                    # 纯 Rust 核心库（vfs、apk、editors、security、models、error）
 │   ├── rs-preview/                 # Axum HTTP 服务器（暴露 POST /api/<cmd> 并托管 ui/dist）
 │   └── rs-tauri/                   # Tauri v2 宿主（dev.rsmanager.app），面向 Android 与桌面端
 ├── ui/                             # Material Design 3 前端（React 19、TypeScript、Vite）
 ├── scripts/
 │   ├── init-android.sh             # 幂等 Android 初始化脚本（修补清单、Gradle、FileProvider、Shizuku 与 MainActivity）
 │   └── visual_audit.py             # Playwright 移动端/桌面端视觉与布局断言脚本
+├── tests/security_e2e/             # 独立 Python 安全端到端回归测试套件
 ├── docs/                           # 详细技术文档
 └── .github/workflows/
-    └── android-apk.yml             # 自动构建、签名并发布 arm64-v8a APK 的 CI 工作流
+    └── android-apk.yml             # 固定 SHA 的 CI 工作流，自动构建、签名并发布 arm64-v8a APK 与 SHA256SUMS.txt
 ```
 
 - 根 `Cargo.toml` 排除了 `crates/rs-tauri`（`exclude = ["crates/rs-tauri"]`），使 `cargo test --workspace` 和 `rs-preview` 能够在无桌面 WebKit/GTK 开发包的无头服务器环境中顺利构建和测试。
@@ -120,28 +122,27 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p rs-preview
 ```
 
-`rs-preview` 默认监听 `0.0.0.0:3000` 并托管 `ui/dist/`。可通过 `PORT=8080` 或 `RS_MANAGER_UI_DIST=/path/to/dist` 覆盖配置。
+`rs-preview` 默认仅绑定本地回环地址 **`127.0.0.1:3000`**（每次启动生成 CSPRNG 令牌并注入 `index.html`）以托管 `ui/dist/`。可通过 `PORT=8080` 或 `RS_MANAGER_UI_DIST=/path/to/dist` 覆盖端口与静态目录。非回环绑定默认禁用，必须显式设置 `RS_PREVIEW_HOST`、`RS_PREVIEW_ALLOW_REMOTE=1` 与非空 `RS_PREVIEW_TOKEN` 才可启用（远程模式下 Shell/提权接口保持禁用，除非额外设置 `RS_PREVIEW_ENABLE_SHELL=1`）。
 
 ### Playwright 视觉与布局审计
 
-在 `http://localhost:3000` 启动 `rs-preview` 后运行：
+在 `http://127.0.0.1:3000` 启动 `rs-preview` 后运行：
 
 ```bash
 python3 scripts/visual_audit.py \
-  --url http://localhost:3000 \
-  --out-dir /tmp/rs-visual-audit \
+  --url http://127.0.0.1:3000 \
   --strict
 ```
 
-该脚本会在手机竖屏（`390x844`、`412x915` 深色/浅色）、侧边抽屉、上下文操作表、多选底栏、横屏（`844x390`）和桌面端（`1280x800`）视口下采集 2x DPR 截图，并断言零控制台/页面错误、零水平溢出、50/50 分栏几何比例及零底栏重叠。
+未指定 `--out-dir` 时，脚本会通过 `mkdtemp` 自动创建 `0700` 权限的私有临时输出目录。它会在手机竖屏（`390x844`、`412x915` 深色/浅色）、侧边抽屉、上下文操作表、多选底栏、横屏（`844x390`）和桌面端（`1280x800`）视口下采集 2x DPR 截图，并断言零控制台/页面错误、零水平溢出、50/50 分栏几何比例及零底栏重叠。
 
 ### 构建签名版 Android Release APK
 
-需要 **Java 21**、**Android SDK**（`platforms;android-35`、`platforms;android-36`、`build-tools;35.0.0`）、**Android NDK 27+**、Rust `aarch64-linux-android` 编译目标以及 **Tauri CLI v2**（`@tauri-apps/cli@^2`）：
+需要 **Java 21**、**Android SDK**（`platforms;android-35`、`platforms;android-36`、`build-tools;35.0.0`）、**Android NDK 27+**、Rust `aarch64-linux-android` 编译目标以及 **Tauri CLI v2**（`@tauri-apps/cli@2.13.1`）：
 
 ```bash
 rustup target add aarch64-linux-android
-npm install -g @tauri-apps/cli@^2
+npm install -g @tauri-apps/cli@2.13.1
 
 # 1. 构建前端
 cd ui && npm ci && npm run build && cd ..
@@ -151,12 +152,12 @@ cd ui && npm ci && npm run build && cd ..
 
 # 3. 构建 arm64-v8a Release APK
 cd crates/rs-tauri
-tauri android build --apk --target aarch64
+tauri android build --apk --target aarch64 -- --locked
 ```
 
-构建完成后，对生成的 Release APK 执行 `zipalign -f -p 4` 与 `apksigner sign --v1-signing-enabled true --v2-signing-enabled true`。
+构建完成后，对生成的 Release APK 执行 `zipalign -f -p 4` 与 `apksigner sign --v1-signing-enabled true --v2-signing-enabled true`（通过 `env:` 环境变量传递密钥库密码）。
 
-**CI 预构建发布包：** 每次推送到 `main` 或手动触发 [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) 都会自动构建、对齐、签名、校验并将 `rs-manager-v0.1.0-arm64.apk` 发布至 GitHub 滚动版本 [`latest-apk`](https://github.com/Faird1/RS-Manager/releases/tag/latest-apk)。
+**CI 预构建发布包与完整性校验：** 每次推送到 `main` 或手动触发 [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) 都会自动构建、对齐、签名、校验并将 `rs-manager-v0.1.0-arm64.apk` 与 `SHA256SUMS.txt`（附带签名证书 SHA-256 指纹与签名模式说明）发布至 GitHub 滚动版本 [`latest-apk`](https://github.com/Faird1/RS-Manager/releases/tag/latest-apk)。下载后可使用 `sha256sum -c SHA256SUMS.txt` 和 `apksigner verify --print-certs rs-manager-v0.1.0-arm64.apk` 验证文件与签名。
 
 完整的 SDK/NDK 配置与签名密钥说明请参阅 [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md)。
 
@@ -167,11 +168,11 @@ tauri android build --apk --target aarch64
 | 权限 / 组件 | 用途说明 |
 | :--- | :--- |
 | `MANAGE_EXTERNAL_STORAGE` | 在 Android 11+（API 30+）上读写共享内部存储（`/storage/emulated/0`）。 |
-| `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` | 在 Android 10（API 29）及更早版本上访问外部存储。 |
+| `READ_EXTERNAL_STORAGE`（`maxSdkVersion="32"`）/ `WRITE_EXTERNAL_STORAGE`（`maxSdkVersion="29"`） | 在较旧 Android 版本上按上限范围申请外部存储权限。 |
 | `REQUEST_INSTALL_PACKAGES` | 调用 Android 系统安装器安装本地、已修改或已合并的 `.apk` 文件。 |
 | `QUERY_ALL_PACKAGES` | 在 Android 11+ 上通过 `PackageManager` 枚举已安装应用以进行检查与 APK 提取。 |
 | `INTERNET` / `ACCESS_WIFI_STATE` | 支持 WebDAV/FTP 远程客户端与本地 Wi-Fi HTTP 文件传输服务器。 |
-| `androidx.core.content.FileProvider` | 为“打开方式”、系统分享面板和 APK 安装 Intent 提供安全的 `content://` URI。 |
+| `androidx.core.content.FileProvider` | 严格限定外部存储与 `cache/shared/` 临时暂存区的 `content://` URI 分享（禁止暴露应用私有数据目录），用于“打开方式”、系统分享面板和 APK 安装 Intent。 |
 | `rikka.shizuku.ShizukuProvider` | 提供 Shizuku API `13.1.5` 授权与无 Root 高权限命令执行所需的 Binder IPC 端点（`INTERACT_ACROSS_USERS_FULL`）。 |
 
 如需启用 Shizuku，请先安装并启动 [Shizuku](https://shizuku.rikka.app/) 服务（通过无线调试或 ADB），随后在 RS Manager 中打开 **设置 → 特权访问** 并授予 Shizuku 权限。
@@ -180,6 +181,7 @@ tauri android build --apk --target aarch64
 
 ## 技术文档
 
+- [安全策略与威胁模型（英文）](SECURITY.md) — 漏洞报告流程、各层安全边界（`rs-preview`、Wi-Fi 传输、密钥库、Android WebView/FileProvider）、纯 Rust 供应链与 APK 校验。
 - [架构说明（英文）](docs/ARCHITECTURE.md) — 工作区划分、VFS 路径路由、纯 Rust 约束与 Android WebView 桥接。
 - [APK 工具集参考（英文）](docs/APK_TOOLKIT.md) — AXML、ARSC、DEX/Smali、zipalign、v1/v2 签名与密钥库存储实现细节。
 - [Android 构建与发布指南（英文）](docs/ANDROID_BUILD.md) — 本地 SDK/NDK 配置、`init-android.sh` 补丁、Release 签名与 GitHub Actions 工作流。

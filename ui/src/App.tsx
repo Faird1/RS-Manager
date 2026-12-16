@@ -95,7 +95,6 @@ import {
 
 const THEME_MODE_STORAGE_KEY = "rs_manager_theme_mode";
 const THEME_SEED_STORAGE_KEY = "rs_manager_theme_seed";
-const DEBUG_TOOLS_STORAGE_KEY = "rs-manager-devtools";
 
 const VALID_THEME_MODES: readonly ThemeMode[] = ["dark", "light", "system"];
 const VALID_THEME_SEEDS: readonly ThemeSeed[] = [
@@ -195,17 +194,6 @@ function readStoredThemeSeed(): ThemeSeed {
     // Ignore storage access errors
   }
   return defaultSeed;
-}
-
-function readStoredDebugTools(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    const raw = window.localStorage.getItem(DEBUG_TOOLS_STORAGE_KEY);
-    return raw === "1" || raw === "true";
-  } catch {
-    // Ignore storage access errors
-  }
-  return false;
 }
 
 function resolveTheme(mode: ThemeMode): "dark" | "light" {
@@ -348,10 +336,6 @@ export default function App() {
   // --- Material You Dynamic Theme & Seed ---
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredThemeMode);
   const [themeSeed, setThemeSeed] = useState<ThemeSeed>(readStoredThemeSeed);
-  const [debugToolsEnabled, setDebugToolsEnabled] = useState<boolean>(
-    readStoredDebugTools,
-  );
-  const erudaLoadedRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -393,48 +377,6 @@ export default function App() {
     }
     return undefined;
   }, [themeMode, themeSeed]);
-
-  // --- Optional Eruda On-Device DevTools ---
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        DEBUG_TOOLS_STORAGE_KEY,
-        debugToolsEnabled ? "1" : "0",
-      );
-    } catch {
-      // Ignore storage failures
-    }
-
-    let cancelled = false;
-    if (debugToolsEnabled) {
-      void import("eruda")
-        .then((mod) => {
-          if (cancelled) return;
-          mod.default.init();
-          erudaLoadedRef.current = true;
-        })
-        .catch(() => {
-          // Ignore devtools load errors in constrained environments
-        });
-    } else if (erudaLoadedRef.current) {
-      void import("eruda")
-        .then((mod) => {
-          try {
-            mod.default.destroy();
-          } catch {
-            // Ignore destroy errors if already torn down
-          }
-          erudaLoadedRef.current = false;
-        })
-        .catch(() => {
-          erudaLoadedRef.current = false;
-        });
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [debugToolsEnabled]);
 
   const handleCycleTheme = useCallback(() => {
     setThemeMode((prev) =>
@@ -1867,7 +1809,11 @@ export default function App() {
         }}
         onOpenNetwork={() => {
           setDrawerOpen(false);
-          setActiveTool({ kind: "network", activePane: activePaneId });
+          setActiveTool({
+            kind: "network",
+            activePane: activePaneId,
+            activePanePath: activePane.currentPath,
+          });
         }}
         onOpenWifiShare={() => {
           setDrawerOpen(false);
@@ -1916,7 +1862,7 @@ export default function App() {
         }}
       />
 
-      {/* Material You Settings Dialog + Optional Eruda DevTools */}
+      {/* Material You Settings Dialog */}
       <SettingsModal
         open={settingsOpen}
         themeMode={themeMode}
@@ -1926,14 +1872,12 @@ export default function App() {
         shizukuStatus={shizukuStatus}
         systemMaterialYouAvailable={systemMaterialYouAvailable}
         systemSeedHex={systemSeedHex}
-        debugToolsEnabled={debugToolsEnabled}
         onClose={() => setSettingsOpen(false)}
         onChangeThemeMode={setThemeMode}
         onChangeThemeSeed={setThemeSeed}
         onSelectPrivilegeMode={(mode) => void handleSelectPrivilegeMode(mode)}
         onRequestShizuku={handleRequestShizuku}
         onToggleRootMode={(enabled) => void handleToggleRootMode(enabled)}
-        onToggleDebugTools={setDebugToolsEnabled}
       />
 
       {/* File Context Bottom Sheet */}

@@ -1,28 +1,45 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufReader, Cursor, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use sevenz_rust::{Archive as SevenZArchive, Password, SevenZArchiveEntry, SevenZReader, SevenZWriter};
+use sevenz_rust2::{
+    ArchiveEntry as SevenZArchiveEntry, ArchiveReader as SevenZReader,
+    ArchiveWriter as SevenZWriter, NtTime as SevenZNtTime, Password,
+};
 use tar::{Archive as TarArchive, Builder as TarBuilder, EntryType};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipArchive, ZipWriter};
 
 use crate::error::CoreError;
 use crate::models::{ArchiveFormat, DirListing, FileEntry, OpStats, SortBy, TextDocument};
+use crate::security;
 
 const DEFAULT_MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TEXT_READ_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ARCHIVE_READ_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ARCHIVE_LIST_ENTRIES: usize = 100_000;
+const MAX_EXTRACT_ENTRIES: usize = 100_000;
+const MAX_EXTRACT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_EXTRACT_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_EXTRACT_RATIO_TRIGGER_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_EXTRACT_COMPRESSION_RATIO: u64 = 100;
+const MAX_XZ_DECOMPRESS_BYTES: usize = 128 * 1024 * 1024;
+const MAX_7Z_MEM_LIMIT_KB: usize = 128 * 1024;
+const MAX_7Z_SKIP_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_WALK_DEPTH: usize = 128;
+const MAX_PREALLOC_ENTRIES: usize = 4096;
+const EXTRACT_COPY_CHUNK_BYTES: usize = 64 * 1024;
 const BINARY_INSPECT_BYTES: usize = 8 * 1024;
 const HEX_PREVIEW_BYTES: usize = 256;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+const NT_EPOCH_OFFSET_100NS: u64 = 134_774 * 86_400 * 10_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveKind {
@@ -275,13 +292,16 @@ pub fn read_archive_text(
     inner_path: &str,
     max_bytes: Option<usize>,
 ) -> Result<TextDocument, CoreError> {
+    let arch_path = validate_existing_archive_file(archive_path)?;
+    let kind = require_archive_kind(&arch_path)?;
     let norm_inner = normalize_inner_file(inner_path)?;
-    let bytes = read_archive_bytes(archive_path, &norm_inner)?;
 
-    let limit = max_bytes.unwrap_or(DEFAULT_MAX_TEXT_BYTES);
-    let size = bytes.len() as u64;
+    let limit = max_bytes
+        .unwrap_or(DEFAULT_MAX_TEXT_BYTES)
+        .min(MAX_TEXT_READ_BYTES);
     let inspect_cap = limit.max(BINARY_INSPECT_BYTES).saturating_add(4);
-    let eof_reached = bytes.len() <= inspect_cap;
+    let (bytes, size, eof_reached) =
+        read_archive_prefix(&arch_path, kind, &norm_inner, inspect_cap)?;
     let buf = &bytes[..bytes.len().min(inspect_cap)];
 
     let path_str = format_virtual_path(archive_path, &norm_inner);
@@ -366,7 +386,8 @@ pub fn write_archive_bytes(
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
         if entry_norm == norm_inner {
             if entry.is_dir() {
                 return Err(CoreError::InvalidInput(format!(
@@ -394,7 +415,10 @@ pub fn write_archive_bytes(
         let mut writer = ZipWriter::new(tmp_file);
         for i in 0..archive.len() {
             let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-            let entry_norm = normalize_zip_entry_name(entry.name());
+            let entry_norm = {
+                let entry_name = entry.name().map_err(map_zip_err)?;
+                normalize_zip_entry_name(&entry_name)
+            };
             if entry_norm == norm_inner {
                 continue;
             }
@@ -483,9 +507,12 @@ pub fn add_local_entries_to_archive(
             ));
         }
         let src_path = PathBuf::from(raw_src);
-        let meta = fs::metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+        let lmeta = fs::symlink_metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+        if lmeta.file_type().is_symlink() {
+            continue;
+        }
         if let (Some(ca), Ok(cs)) = (&canon_arch, fs::canonicalize(&src_path)) {
-            if *ca == cs || (meta.is_dir() && ca.starts_with(&cs)) {
+            if *ca == cs || (lmeta.is_dir() && ca.starts_with(&cs)) {
                 return Err(CoreError::InvalidInput(format!(
                     "Cannot add archive '{}' into itself",
                     arch_path.display()
@@ -504,7 +531,7 @@ pub fn add_local_entries_to_archive(
             .into_owned();
         let dest_inner = join_inner(&norm_target_dir, &base_name);
 
-        collect_local_entries_for_archive(&src_path, &dest_inner, &mut planned)?;
+        collect_local_entries_for_archive(&src_path, &dest_inner, 0, &mut planned)?;
     }
 
     for (_, inner, is_dir) in &planned {
@@ -529,7 +556,8 @@ pub fn add_local_entries_to_archive(
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
         if entry_norm.is_empty() {
             continue;
         }
@@ -579,7 +607,10 @@ pub fn add_local_entries_to_archive(
         let mut writer = ZipWriter::new(tmp_file);
         for i in 0..archive.len() {
             let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-            let entry_norm = normalize_zip_entry_name(entry.name());
+            let entry_norm = {
+                let entry_name = entry.name().map_err(map_zip_err)?;
+                normalize_zip_entry_name(&entry_name)
+            };
             let should_drop = planned_files.contains(&entry_norm)
                 || planned_dirs.contains(&entry_norm)
                 || planned_files
@@ -602,7 +633,10 @@ pub fn add_local_entries_to_archive(
         unique_planned.reverse();
 
         for (src_path, inner, is_dir) in unique_planned {
-            let meta = fs::metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+            let meta = fs::symlink_metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             let mtime = unix_to_zip_datetime(extract_modified_unix(&meta));
             if is_dir {
                 let mode = extract_unix_mode(&meta, true);
@@ -615,6 +649,9 @@ pub fn add_local_entries_to_archive(
                     .map_err(map_zip_err)?;
                 stats.processed_dirs += 1;
             } else {
+                if !meta.is_file() {
+                    continue;
+                }
                 let mode = extract_unix_mode(&meta, false);
                 let compression = if should_store_uncompressed(&inner) {
                     CompressionMethod::Stored
@@ -672,7 +709,8 @@ pub fn delete_archive_entries(
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
         for (idx, target) in targets.iter().enumerate() {
             if entry_norm == *target {
                 matched_exact[idx] = true;
@@ -697,7 +735,10 @@ pub fn delete_archive_entries(
         let mut writer = ZipWriter::new(tmp_file);
         for i in 0..archive.len() {
             let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-            let entry_norm = normalize_zip_entry_name(entry.name());
+            let entry_norm = {
+                let entry_name = entry.name().map_err(map_zip_err)?;
+                normalize_zip_entry_name(&entry_name)
+            };
             let should_delete = targets
                 .iter()
                 .any(|t| entry_norm == *t || is_ancestor_of(t, &entry_norm));
@@ -749,7 +790,8 @@ pub fn create_archive_dir(
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
         if entry_norm == new_dir_norm || is_ancestor_of(&new_dir_norm, &entry_norm) {
             return Err(CoreError::AlreadyExists(format_virtual_path(
                 archive_path,
@@ -833,7 +875,8 @@ pub fn rename_archive_entry(
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
 
         if entry_norm == dest_norm || is_ancestor_of(&dest_norm, &entry_norm) {
             return Err(CoreError::AlreadyExists(format_virtual_path(
@@ -889,8 +932,9 @@ pub fn rename_archive_entry(
         for i in 0..archive.len() {
             let (entry_norm, is_dir, compression, unix_mode, last_mod) = {
                 let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
+                let entry_name = entry.name().map_err(map_zip_err)?;
                 (
-                    normalize_zip_entry_name(entry.name()),
+                    normalize_zip_entry_name(&entry_name),
                     entry.is_dir(),
                     entry.compression(),
                     entry.unix_mode(),
@@ -903,8 +947,8 @@ pub fn rename_archive_entry(
                     && compression != CompressionMethod::Stored
                 {
                     let mut src_entry = archive.by_index(i).map_err(map_zip_err)?;
-                    let mut buf = Vec::new();
-                    src_entry.read_to_end(&mut buf).map_err(CoreError::Io)?;
+                    let buf = security::read_limited(&mut src_entry, MAX_ARCHIVE_READ_BYTES)
+                        .map_err(map_archive_read_err)?;
                     let mut opts = SimpleFileOptions::default()
                         .compression_method(CompressionMethod::Stored)
                         .unix_permissions(unix_mode.map(|m| m & 0o777).unwrap_or(0o644));
@@ -997,6 +1041,7 @@ pub fn extract_archive_entries(
         }
     }
 
+    let arch_size = fs::metadata(&arch_path).map(|m| m.len()).unwrap_or(0);
     match kind {
         ArchiveKind::Zip => {
             extract_zip_selected(&arch_path, &targets, &canon_target, overwrite, archive_path)
@@ -1009,12 +1054,20 @@ pub fn extract_archive_entries(
                 &canon_target,
                 overwrite,
                 archive_path,
+                None,
             )
         }
         ArchiveKind::TarGz => {
             let file = File::open(&arch_path).map_err(|e| map_io_err(e, &arch_path))?;
             let decoder = GzDecoder::new(BufReader::new(file));
-            extract_tar_selected(decoder, &targets, &canon_target, overwrite, archive_path)
+            extract_tar_selected(
+                decoder,
+                &targets,
+                &canon_target,
+                overwrite,
+                archive_path,
+                Some(arch_size),
+            )
         }
         ArchiveKind::TarXz => {
             let decompressed = decompress_xz_file(&arch_path)?;
@@ -1024,6 +1077,7 @@ pub fn extract_archive_entries(
                 &canon_target,
                 overwrite,
                 archive_path,
+                Some(arch_size),
             )
         }
         ArchiveKind::SevenZ => {
@@ -1080,9 +1134,12 @@ pub fn create_archive(
             ));
         }
         let src_path = PathBuf::from(raw_src);
-        let meta = fs::metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+        let lmeta = fs::symlink_metadata(&src_path).map_err(|e| map_io_err(e, &src_path))?;
+        if lmeta.file_type().is_symlink() {
+            continue;
+        }
         if let (Some(co), Ok(cs)) = (&canon_out, fs::canonicalize(&src_path)) {
-            if *co == cs || (meta.is_dir() && co.starts_with(&cs)) {
+            if *co == cs || (lmeta.is_dir() && co.starts_with(&cs)) {
                 return Err(CoreError::InvalidInput(format!(
                     "Cannot archive output file '{}' into itself",
                     out_path.display()
@@ -1099,7 +1156,7 @@ pub fn create_archive(
             })?
             .to_string_lossy()
             .into_owned();
-        collect_local_entries_for_archive(&src_path, &base_name, &mut planned)?;
+        collect_local_entries_for_archive(&src_path, &base_name, 0, &mut planned)?;
     }
 
     let (tmp_file, mut guard) = create_sibling_temp_file(&out_path)?;
@@ -1108,7 +1165,10 @@ pub fn create_archive(
         ArchiveFormat::Zip | ArchiveFormat::Apk => {
             let mut writer = ZipWriter::new(tmp_file);
             for (src_path, inner, is_dir) in &planned {
-                let meta = fs::metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+                let meta = fs::symlink_metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
                 let mtime = unix_to_zip_datetime(extract_modified_unix(&meta));
                 if *is_dir {
                     let options = SimpleFileOptions::default()
@@ -1119,6 +1179,9 @@ pub fn create_archive(
                         .add_directory(format!("{inner}/"), options)
                         .map_err(map_zip_err)?;
                 } else {
+                    if !meta.is_file() {
+                        continue;
+                    }
                     let compression = if should_store_uncompressed(inner) {
                         CompressionMethod::Stored
                     } else {
@@ -1153,13 +1216,19 @@ pub fn create_archive(
         ArchiveFormat::SevenZ => {
             let mut sz = SevenZWriter::new(tmp_file).map_err(map_7z_err)?;
             for (src_path, inner, is_dir) in &planned {
+                let meta = fs::symlink_metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
                 let mut entry = SevenZArchiveEntry::from_path(src_path, inner.clone());
                 if *is_dir {
                     entry.is_directory = true;
                     sz.push_archive_entry(entry, None::<File>)
                         .map_err(map_7z_err)?;
                 } else {
-                    let meta = fs::metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+                    if !meta.is_file() {
+                        continue;
+                    }
                     if meta.len() == 0 {
                         sz.push_archive_entry(entry, None::<File>)
                             .map_err(map_7z_err)?;
@@ -1190,21 +1259,27 @@ pub fn extract_archive(
     let arch_path = validate_existing_archive_file(archive_path)?;
     let kind = require_archive_kind(&arch_path)?;
     let canon_target = prepare_extract_target_dir(target_dir)?;
+    let arch_size = fs::metadata(&arch_path).map(|m| m.len()).unwrap_or(0);
 
     match kind {
         ArchiveKind::Zip => extract_zip_all(&arch_path, &canon_target, overwrite),
         ArchiveKind::Tar => {
             let file = File::open(&arch_path).map_err(|e| map_io_err(e, &arch_path))?;
-            extract_tar_all(BufReader::new(file), &canon_target, overwrite)
+            extract_tar_all(BufReader::new(file), &canon_target, overwrite, None)
         }
         ArchiveKind::TarGz => {
             let file = File::open(&arch_path).map_err(|e| map_io_err(e, &arch_path))?;
             let decoder = GzDecoder::new(BufReader::new(file));
-            extract_tar_all(decoder, &canon_target, overwrite)
+            extract_tar_all(decoder, &canon_target, overwrite, Some(arch_size))
         }
         ArchiveKind::TarXz => {
             let decompressed = decompress_xz_file(&arch_path)?;
-            extract_tar_all(Cursor::new(decompressed), &canon_target, overwrite)
+            extract_tar_all(
+                Cursor::new(decompressed),
+                &canon_target,
+                overwrite,
+                Some(arch_size),
+            )
         }
         ArchiveKind::SevenZ => extract_7z_all(&arch_path, &canon_target, overwrite),
     }
@@ -1237,19 +1312,181 @@ fn collect_archive_entries(
     }
 }
 
+struct ExtractBudget {
+    entries: usize,
+    total_bytes: u64,
+    archive_compressed_bytes: Option<u64>,
+}
+
+impl ExtractBudget {
+    fn new(archive_compressed_bytes: Option<u64>) -> Self {
+        Self {
+            entries: 0,
+            total_bytes: 0,
+            archive_compressed_bytes,
+        }
+    }
+
+    fn count_entry(&mut self) -> Result<(), CoreError> {
+        self.entries = self.entries.saturating_add(1);
+        if self.entries > MAX_EXTRACT_ENTRIES {
+            return Err(CoreError::Archive(format!(
+                "Archive exceeds maximum extraction entry limit ({MAX_EXTRACT_ENTRIES})"
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_output_bytes(
+        &self,
+        entry_written: u64,
+        entry_compressed_size: Option<u64>,
+    ) -> Result<(), CoreError> {
+        if entry_written > MAX_EXTRACT_ENTRY_BYTES {
+            return Err(CoreError::Archive(format!(
+                "Archive entry exceeds maximum uncompressed size limit ({MAX_EXTRACT_ENTRY_BYTES} bytes)"
+            )));
+        }
+        let projected_total = self.total_bytes.saturating_add(entry_written);
+        if projected_total > MAX_EXTRACT_TOTAL_BYTES {
+            return Err(CoreError::Archive(format!(
+                "Archive extraction exceeds total uncompressed size limit ({MAX_EXTRACT_TOTAL_BYTES} bytes)"
+            )));
+        }
+        if let Some(comp) = entry_compressed_size {
+            if entry_written > MAX_EXTRACT_RATIO_TRIGGER_BYTES
+                && comp > 0
+                && entry_written / comp > MAX_EXTRACT_COMPRESSION_RATIO
+            {
+                return Err(CoreError::Archive(format!(
+                    "Archive entry rejected as suspected decompression bomb (ratio > {MAX_EXTRACT_COMPRESSION_RATIO}x)"
+                )));
+            }
+        }
+        if let Some(arch_comp) = self.archive_compressed_bytes {
+            if projected_total > MAX_EXTRACT_RATIO_TRIGGER_BYTES
+                && arch_comp > 0
+                && projected_total / arch_comp > MAX_EXTRACT_COMPRESSION_RATIO
+            {
+                return Err(CoreError::Archive(format!(
+                    "Archive rejected as suspected decompression bomb (ratio > {MAX_EXTRACT_COMPRESSION_RATIO}x)"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn record_bytes(&mut self, entry_written: u64) {
+        self.total_bytes = self.total_bytes.saturating_add(entry_written);
+    }
+}
+
+struct LimitedWriter {
+    inner: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl LimitedWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            inner: Vec::with_capacity(max_bytes.min(64 * 1024)),
+            max_bytes,
+        }
+    }
+
+    fn into_inner(self) -> Vec<u8> {
+        self.inner
+    }
+}
+
+impl Write for LimitedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let projected = self
+            .inner
+            .len()
+            .checked_add(buf.len())
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Decompressed size overflow"))?;
+        if projected > self.max_bytes {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "Decompressed XZ stream exceeds safety limit of {} bytes",
+                    self.max_bytes
+                ),
+            ));
+        }
+        self.inner.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn nt_time_to_unix(nt_time: SevenZNtTime) -> i64 {
+    let raw: u64 = nt_time.into();
+    if raw == 0 {
+        return 0;
+    }
+    if raw >= NT_EPOCH_OFFSET_100NS {
+        ((raw - NT_EPOCH_OFFSET_100NS) / 10_000_000) as i64
+    } else {
+        -(((NT_EPOCH_OFFSET_100NS - raw) / 10_000_000) as i64)
+    }
+}
+
+fn open_7z_reader(arch_path: &Path) -> Result<SevenZReader<File>, CoreError> {
+    let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
+    SevenZReader::new_with_memory_limit(file, Password::empty(), MAX_7Z_MEM_LIMIT_KB)
+        .map_err(map_7z_err)
+}
+
+fn copy_to_sink_limited<R: Read + ?Sized>(
+    reader: &mut R,
+    max_bytes: u64,
+) -> Result<u64, io::Error> {
+    let mut buf = [0u8; 32 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("7z solid-block skip exceeded safety limit of {max_bytes} bytes"),
+            ));
+        }
+    }
+    Ok(total)
+}
+
+fn is_zip_unix_symlink(unix_mode: Option<u32>) -> bool {
+    unix_mode.is_some_and(|m| (m & 0o170000) == 0o120000)
+}
+
 fn collect_zip_entries(arch_path: &Path) -> Result<Vec<RawEntryMeta>, CoreError> {
     let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
     let mut archive = ZipArchive::new(file).map_err(map_zip_err)?;
-    let mut out = Vec::with_capacity(archive.len());
+    if archive.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "ZIP archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
+    let mut out = Vec::with_capacity(archive.len().min(MAX_PREALLOC_ENTRIES));
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let norm = normalize_zip_entry_name(&entry_name);
         if norm.is_empty() {
             continue;
         }
         let unix_mode = entry.unix_mode();
-        let is_symlink = unix_mode.is_some_and(|m| (m & 0o170000) == 0o120000);
+        let is_symlink = is_zip_unix_symlink(unix_mode);
         let is_dir = entry.is_dir();
         let modified_unix = entry
             .last_modified()
@@ -1277,6 +1514,11 @@ fn collect_tar_entries<R: Read>(reader: R) -> Result<Vec<RawEntryMeta>, CoreErro
         .map_err(|e| CoreError::Archive(format!("Failed to read TAR entries: {e}")))?;
 
     for item in entries {
+        if out.len() >= MAX_ARCHIVE_LIST_ENTRIES {
+            return Err(CoreError::Archive(format!(
+                "TAR archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+            )));
+        }
         let entry = item
             .map_err(|e| CoreError::Archive(format!("Failed to read TAR entry: {e}")))?;
         let raw_path = entry
@@ -1311,17 +1553,23 @@ fn collect_tar_entries<R: Read>(reader: R) -> Result<Vec<RawEntryMeta>, CoreErro
 }
 
 fn collect_7z_entries(arch_path: &Path) -> Result<Vec<RawEntryMeta>, CoreError> {
-    let archive = SevenZArchive::open(arch_path).map_err(map_7z_err)?;
-    let mut out = Vec::with_capacity(archive.files.len());
+    let reader = open_7z_reader(arch_path)?;
+    let files = &reader.archive().files;
+    if files.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "7Z archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
+    let mut out = Vec::with_capacity(files.len().min(MAX_PREALLOC_ENTRIES));
 
-    for entry in &archive.files {
+    for entry in files {
         let norm = normalize_zip_entry_name(entry.name());
         if norm.is_empty() {
             continue;
         }
         let is_dir = entry.is_directory();
         let modified_unix = if entry.has_last_modified_date {
-            entry.last_modified_date().to_unix_time()
+            nt_time_to_unix(entry.last_modified_date())
         } else {
             0
         };
@@ -1338,22 +1586,75 @@ fn collect_7z_entries(arch_path: &Path) -> Result<Vec<RawEntryMeta>, CoreError> 
     Ok(out)
 }
 
-fn read_zip_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
+fn read_archive_prefix(
+    arch_path: &Path,
+    kind: ArchiveKind,
+    norm_inner: &str,
+    inspect_cap: usize,
+) -> Result<(Vec<u8>, u64, bool), CoreError> {
+    match kind {
+        ArchiveKind::Zip => read_zip_prefix(arch_path, norm_inner, inspect_cap),
+        ArchiveKind::Tar => {
+            let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
+            read_tar_prefix(BufReader::new(file), norm_inner, inspect_cap)
+        }
+        ArchiveKind::TarGz => {
+            let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
+            let decoder = GzDecoder::new(BufReader::new(file));
+            read_tar_prefix(decoder, norm_inner, inspect_cap)
+        }
+        ArchiveKind::TarXz => {
+            let decompressed = decompress_xz_file(arch_path)?;
+            read_tar_prefix(Cursor::new(decompressed), norm_inner, inspect_cap)
+        }
+        ArchiveKind::SevenZ => read_7z_prefix(arch_path, norm_inner, inspect_cap),
+    }
+}
+
+fn read_prefix_from_reader<R: Read + ?Sized>(
+    reader: &mut R,
+    inspect_cap: usize,
+) -> Result<(Vec<u8>, bool), CoreError> {
+    let take_cap = (inspect_cap as u64).saturating_add(1);
+    let mut limited = reader.take(take_cap);
+    let mut buf = Vec::with_capacity(inspect_cap.min(64 * 1024));
+    limited.read_to_end(&mut buf).map_err(map_archive_stream_io)?;
+    let eof_reached = buf.len() <= inspect_cap;
+    if buf.len() > inspect_cap {
+        buf.truncate(inspect_cap);
+    }
+    Ok((buf, eof_reached))
+}
+
+fn read_zip_prefix(
+    arch_path: &Path,
+    norm_inner: &str,
+    inspect_cap: usize,
+) -> Result<(Vec<u8>, u64, bool), CoreError> {
     let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
     let mut archive = ZipArchive::new(file).map_err(map_zip_err)?;
+    if archive.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "ZIP archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_norm = {
+            let entry_name = entry.name().map_err(map_zip_err)?;
+            normalize_zip_entry_name(&entry_name)
+        };
         if entry_norm == norm_inner {
             if entry.is_dir() {
                 return Err(CoreError::InvalidInput(format!(
                     "Cannot read directory inside archive: {norm_inner}"
                 )));
             }
-            let mut buf = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
-            entry.read_to_end(&mut buf).map_err(CoreError::Io)?;
-            return Ok(buf);
+            let reported = entry.size();
+            let (buf, eof_reached) = read_prefix_from_reader(&mut entry, inspect_cap)?;
+            let size = reported.max(buf.len() as u64);
+            return Ok((buf, size, eof_reached));
         }
     }
 
@@ -1362,13 +1663,22 @@ fn read_zip_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreErr
     )))
 }
 
-fn read_tar_bytes<R: Read>(reader: R, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
+fn read_tar_prefix<R: Read>(
+    reader: R,
+    norm_inner: &str,
+    inspect_cap: usize,
+) -> Result<(Vec<u8>, u64, bool), CoreError> {
     let mut archive = TarArchive::new(reader);
     let entries = archive
         .entries()
         .map_err(|e| CoreError::Archive(format!("Failed to read TAR entries: {e}")))?;
 
-    for item in entries {
+    for (count, item) in entries.enumerate() {
+        if count >= MAX_ARCHIVE_LIST_ENTRIES {
+            return Err(CoreError::Archive(format!(
+                "TAR archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+            )));
+        }
         let mut entry = item
             .map_err(|e| CoreError::Archive(format!("Failed to read TAR entry: {e}")))?;
         let raw_path = entry
@@ -1381,9 +1691,10 @@ fn read_tar_bytes<R: Read>(reader: R, norm_inner: &str) -> Result<Vec<u8>, CoreE
                     "Cannot read directory inside archive: {norm_inner}"
                 )));
             }
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf).map_err(CoreError::Io)?;
-            return Ok(buf);
+            let reported = entry.header().size().unwrap_or(0);
+            let (buf, eof_reached) = read_prefix_from_reader(&mut entry, inspect_cap)?;
+            let size = reported.max(buf.len() as u64);
+            return Ok((buf, size, eof_reached));
         }
     }
 
@@ -1392,9 +1703,21 @@ fn read_tar_bytes<R: Read>(reader: R, norm_inner: &str) -> Result<Vec<u8>, CoreE
     )))
 }
 
-fn read_7z_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
-    let mut reader = SevenZReader::open(arch_path, Password::empty()).map_err(map_7z_err)?;
-    let mut found: Option<Result<Vec<u8>, CoreError>> = None;
+type ArchivePrefixData = (Vec<u8>, u64, bool);
+
+fn read_7z_prefix(
+    arch_path: &Path,
+    norm_inner: &str,
+    inspect_cap: usize,
+) -> Result<ArchivePrefixData, CoreError> {
+    let mut reader = open_7z_reader(arch_path)?;
+    if reader.archive().files.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "7Z archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
+    let mut found: Option<Result<ArchivePrefixData, CoreError>> = None;
+    let mut skipped_total = 0u64;
 
     reader
         .for_each_entries(|entry, data_reader| {
@@ -1409,16 +1732,133 @@ fn read_7z_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreErro
                     ))));
                     return Ok(false);
                 }
-                let mut buf = Vec::new();
-                data_reader
-                    .read_to_end(&mut buf)
-                    .map_err(|e| sevenz_rust::Error::io_msg(e, "read 7z entry"))?;
-                found = Some(Ok(buf));
+                let reported = entry.size();
+                match read_prefix_from_reader(data_reader, inspect_cap) {
+                    Ok((buf, eof_reached)) => {
+                        let size = reported.max(buf.len() as u64);
+                        found = Some(Ok((buf, size, eof_reached)));
+                    }
+                    Err(err) => {
+                        found = Some(Err(err));
+                    }
+                }
+                return Ok(false);
+            }
+            let remaining_skip = MAX_7Z_SKIP_BYTES.saturating_sub(skipped_total);
+            let skipped = copy_to_sink_limited(data_reader, remaining_skip)
+                .map_err(|e| sevenz_rust2::Error::Io(e, Cow::Borrowed("skip 7z entry")))?;
+            skipped_total = skipped_total.saturating_add(skipped);
+            Ok(true)
+        })
+        .map_err(map_7z_err)?;
+
+    match found {
+        Some(res) => res,
+        None => Err(CoreError::NotFound(format!(
+            "Entry not found in archive: {norm_inner}"
+        ))),
+    }
+}
+
+fn read_zip_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
+    let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
+    let mut archive = ZipArchive::new(file).map_err(map_zip_err)?;
+    if archive.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "ZIP archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(map_zip_err)?;
+        let entry_norm = {
+            let entry_name = entry.name().map_err(map_zip_err)?;
+            normalize_zip_entry_name(&entry_name)
+        };
+        if entry_norm == norm_inner {
+            if entry.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Cannot read directory inside archive: {norm_inner}"
+                )));
+            }
+            return security::read_limited(&mut entry, MAX_ARCHIVE_READ_BYTES)
+                .map_err(map_archive_read_err);
+        }
+    }
+
+    Err(CoreError::NotFound(format!(
+        "Entry not found in archive: {norm_inner}"
+    )))
+}
+
+fn read_tar_bytes<R: Read>(reader: R, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
+    let mut archive = TarArchive::new(reader);
+    let entries = archive
+        .entries()
+        .map_err(|e| CoreError::Archive(format!("Failed to read TAR entries: {e}")))?;
+
+    for (count, item) in entries.enumerate() {
+        if count >= MAX_ARCHIVE_LIST_ENTRIES {
+            return Err(CoreError::Archive(format!(
+                "TAR archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+            )));
+        }
+        let mut entry = item
+            .map_err(|e| CoreError::Archive(format!("Failed to read TAR entry: {e}")))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| CoreError::Archive(format!("Invalid TAR entry path: {e}")))?;
+        let entry_norm = normalize_tar_entry_name(&raw_path.to_string_lossy());
+        if entry_norm == norm_inner {
+            if entry.header().entry_type().is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Cannot read directory inside archive: {norm_inner}"
+                )));
+            }
+            return security::read_limited(&mut entry, MAX_ARCHIVE_READ_BYTES)
+                .map_err(map_archive_read_err);
+        }
+    }
+
+    Err(CoreError::NotFound(format!(
+        "Entry not found in archive: {norm_inner}"
+    )))
+}
+
+fn read_7z_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreError> {
+    let mut reader = open_7z_reader(arch_path)?;
+    if reader.archive().files.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "7Z archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
+    let mut found: Option<Result<Vec<u8>, CoreError>> = None;
+    let mut skipped_total = 0u64;
+
+    reader
+        .for_each_entries(|entry, data_reader| {
+            if found.is_some() {
+                return Ok(false);
+            }
+            let entry_norm = normalize_zip_entry_name(entry.name());
+            if entry_norm == norm_inner {
+                if entry.is_directory() {
+                    found = Some(Err(CoreError::InvalidInput(format!(
+                        "Cannot read directory inside archive: {norm_inner}"
+                    ))));
+                    return Ok(false);
+                }
+                found = Some(
+                    security::read_limited(data_reader, MAX_ARCHIVE_READ_BYTES)
+                        .map_err(map_archive_read_err),
+                );
                 return Ok(false);
             }
             // Drain unread bytes so subsequent entries in solid blocks stay aligned.
-            io::copy(data_reader, &mut io::sink())
-                .map_err(|e| sevenz_rust::Error::io_msg(e, "skip 7z entry"))?;
+            let remaining_skip = MAX_7Z_SKIP_BYTES.saturating_sub(skipped_total);
+            let skipped = copy_to_sink_limited(data_reader, remaining_skip)
+                .map_err(|e| sevenz_rust2::Error::Io(e, Cow::Borrowed("skip 7z entry")))?;
+            skipped_total = skipped_total.saturating_add(skipped);
             Ok(true)
         })
         .map_err(map_7z_err)?;
@@ -1434,10 +1874,10 @@ fn read_7z_bytes(arch_path: &Path, norm_inner: &str) -> Result<Vec<u8>, CoreErro
 fn decompress_xz_file(arch_path: &Path) -> Result<Vec<u8>, CoreError> {
     let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
     let mut reader = BufReader::new(file);
-    let mut out = Vec::new();
+    let mut out = LimitedWriter::new(MAX_XZ_DECOMPRESS_BYTES);
     lzma_rs::xz_decompress(&mut reader, &mut out)
         .map_err(|e| CoreError::Archive(format!("Failed to decompress XZ archive: {e}")))?;
-    Ok(out)
+    Ok(out.into_inner())
 }
 
 fn extract_zip_all(
@@ -1445,32 +1885,61 @@ fn extract_zip_all(
     canon_target: &Path,
     overwrite: bool,
 ) -> Result<OpStats, CoreError> {
+    let arch_size = fs::metadata(arch_path).map(|m| m.len()).unwrap_or(0);
     let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
     let mut archive = ZipArchive::new(file).map_err(map_zip_err)?;
 
-    // Upfront zip-slip validation across all entries before touching disk.
-    for i in 0..archive.len() {
-        let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let _ = sanitize_archive_rel_path(entry.name())?;
+    if archive.len() > MAX_EXTRACT_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "ZIP archive exceeds maximum extraction entry limit ({MAX_EXTRACT_ENTRIES})"
+        )));
     }
 
+    // Upfront zip-slip and symlink validation across all entries before touching disk.
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let _ = sanitize_archive_rel_path(&entry_name)?;
+        if is_zip_unix_symlink(entry.unix_mode()) {
+            return Err(CoreError::Archive(format!(
+                "Refusing to extract unsafe symlink entry from archive: {entry_name}"
+            )));
+        }
+    }
+
+    let mut budget = ExtractBudget::new(Some(arch_size));
     let mut stats = OpStats::default();
     for i in 0..archive.len() {
+        budget.count_entry()?;
         let mut entry = archive.by_index(i).map_err(map_zip_err)?;
-        let rel = sanitize_archive_rel_path(entry.name())?;
+        let entry_name = entry.name().map_err(map_zip_err)?.into_owned();
+        if is_zip_unix_symlink(entry.unix_mode()) || entry.is_symlink() {
+            return Err(CoreError::Archive(format!(
+                "Refusing to extract unsafe symlink entry from archive: {entry_name}"
+            )));
+        }
+        let rel = sanitize_archive_rel_path(&entry_name)?;
         if rel.as_os_str().is_empty() {
             continue;
         }
         let dest = resolve_safe_extract_path(canon_target, &rel)?;
         let is_dir = entry.is_dir();
         let unix_mode = entry.unix_mode();
+        let comp_size = entry.compressed_size();
 
         if is_dir {
             ensure_extract_dir(&dest, overwrite)?;
             apply_unix_mode(&dest, unix_mode, true);
             stats.processed_dirs += 1;
         } else {
-            let written = write_extracted_file(&dest, &mut entry, overwrite, canon_target)?;
+            let written = write_extracted_file(
+                &dest,
+                &mut entry,
+                overwrite,
+                canon_target,
+                &mut budget,
+                Some(comp_size),
+            )?;
             apply_unix_mode(&dest, unix_mode, false);
             stats.processed_files += 1;
             stats.total_bytes += written;
@@ -1484,14 +1953,17 @@ fn extract_tar_all<R: Read>(
     reader: R,
     canon_target: &Path,
     overwrite: bool,
+    compressed_source_size: Option<u64>,
 ) -> Result<OpStats, CoreError> {
     let mut archive = TarArchive::new(reader);
     let entries = archive
         .entries()
         .map_err(|e| CoreError::Archive(format!("Failed to read TAR entries: {e}")))?;
+    let mut budget = ExtractBudget::new(compressed_source_size);
     let mut stats = OpStats::default();
 
     for item in entries {
+        budget.count_entry()?;
         let mut entry = item
             .map_err(|e| CoreError::Archive(format!("Failed to read TAR entry: {e}")))?;
         let raw_path = entry
@@ -1519,7 +1991,8 @@ fn extract_tar_all<R: Read>(
             apply_unix_mode(&dest, mode, true);
             stats.processed_dirs += 1;
         } else if entry_type.is_file() || entry_type == EntryType::Regular {
-            let written = write_extracted_file(&dest, &mut entry, overwrite, canon_target)?;
+            let written =
+                write_extracted_file(&dest, &mut entry, overwrite, canon_target, &mut budget, None)?;
             apply_unix_mode(&dest, mode, false);
             stats.processed_files += 1;
             stats.total_bytes += written;
@@ -1534,19 +2007,29 @@ fn extract_7z_all(
     canon_target: &Path,
     overwrite: bool,
 ) -> Result<OpStats, CoreError> {
+    let arch_size = fs::metadata(arch_path).map(|m| m.len()).unwrap_or(0);
+    let mut reader = open_7z_reader(arch_path)?;
+    if reader.archive().files.len() > MAX_EXTRACT_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "7Z archive exceeds maximum extraction entry limit ({MAX_EXTRACT_ENTRIES})"
+        )));
+    }
     // Upfront zip-slip validation on header metadata before decompressing.
-    let header_archive = SevenZArchive::open(arch_path).map_err(map_7z_err)?;
-    for entry in &header_archive.files {
+    for entry in &reader.archive().files {
         let _ = sanitize_archive_rel_path(entry.name())?;
     }
 
-    let mut reader = SevenZReader::open(arch_path, Password::empty()).map_err(map_7z_err)?;
+    let mut budget = ExtractBudget::new(Some(arch_size));
     let mut stats = OpStats::default();
     let mut extract_err: Option<CoreError> = None;
 
     reader
         .for_each_entries(|entry, data_reader| {
             if extract_err.is_some() {
+                return Ok(false);
+            }
+            if let Err(e) = budget.count_entry() {
+                extract_err = Some(e);
                 return Ok(false);
             }
             let rel = match sanitize_archive_rel_path(entry.name()) {
@@ -1557,7 +2040,7 @@ fn extract_7z_all(
                 }
             };
             if rel.as_os_str().is_empty() {
-                let _ = io::copy(data_reader, &mut io::sink());
+                let _ = copy_to_sink_limited(data_reader, MAX_7Z_SKIP_BYTES);
                 return Ok(true);
             }
             let dest = match resolve_safe_extract_path(canon_target, &rel) {
@@ -1573,9 +2056,16 @@ fn extract_7z_all(
                     return Ok(false);
                 }
                 stats.processed_dirs += 1;
-                let _ = io::copy(data_reader, &mut io::sink());
+                let _ = copy_to_sink_limited(data_reader, MAX_7Z_SKIP_BYTES);
             } else {
-                match write_extracted_file(&dest, data_reader, overwrite, canon_target) {
+                match write_extracted_file(
+                    &dest,
+                    data_reader,
+                    overwrite,
+                    canon_target,
+                    &mut budget,
+                    None,
+                ) {
                     Ok(written) => {
                         stats.processed_files += 1;
                         stats.total_bytes += written;
@@ -1604,16 +2094,28 @@ fn extract_zip_selected(
     overwrite: bool,
     archive_path_str: &str,
 ) -> Result<OpStats, CoreError> {
+    let arch_size = fs::metadata(arch_path).map(|m| m.len()).unwrap_or(0);
     let file = File::open(arch_path).map_err(|e| map_io_err(e, arch_path))?;
     let mut archive = ZipArchive::new(file).map_err(map_zip_err)?;
+    if archive.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "ZIP archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
 
     let mut matched = vec![false; targets.len()];
     let mut selected_indices: Vec<(usize, PathBuf)> = Vec::new();
 
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(map_zip_err)?;
-        let entry_norm = normalize_zip_entry_name(entry.name());
+        let entry_name = entry.name().map_err(map_zip_err)?;
+        let entry_norm = normalize_zip_entry_name(&entry_name);
         if let Some((idx, rel)) = match_selected_target(&entry_norm, targets)? {
+            if is_zip_unix_symlink(entry.unix_mode()) {
+                return Err(CoreError::Archive(format!(
+                    "Refusing to extract unsafe symlink entry from archive: {entry_name}"
+                )));
+            }
             matched[idx] = true;
             selected_indices.push((i, rel));
         }
@@ -1621,17 +2123,33 @@ fn extract_zip_selected(
 
     ensure_all_targets_matched(targets, &matched, archive_path_str)?;
 
+    let mut budget = ExtractBudget::new(Some(arch_size));
     let mut stats = OpStats::default();
     for (i, rel) in selected_indices {
+        budget.count_entry()?;
         let mut entry = archive.by_index(i).map_err(map_zip_err)?;
+        let entry_name = entry.name().map_err(map_zip_err)?.into_owned();
+        if is_zip_unix_symlink(entry.unix_mode()) || entry.is_symlink() {
+            return Err(CoreError::Archive(format!(
+                "Refusing to extract unsafe symlink entry from archive: {entry_name}"
+            )));
+        }
         let dest = resolve_safe_extract_path(canon_target, &rel)?;
         let unix_mode = entry.unix_mode();
+        let comp_size = entry.compressed_size();
         if entry.is_dir() {
             ensure_extract_dir(&dest, overwrite)?;
             apply_unix_mode(&dest, unix_mode, true);
             stats.processed_dirs += 1;
         } else {
-            let written = write_extracted_file(&dest, &mut entry, overwrite, canon_target)?;
+            let written = write_extracted_file(
+                &dest,
+                &mut entry,
+                overwrite,
+                canon_target,
+                &mut budget,
+                Some(comp_size),
+            )?;
             apply_unix_mode(&dest, unix_mode, false);
             stats.processed_files += 1;
             stats.total_bytes += written;
@@ -1647,6 +2165,7 @@ fn extract_tar_selected<R: Read>(
     canon_target: &Path,
     overwrite: bool,
     archive_path_str: &str,
+    compressed_source_size: Option<u64>,
 ) -> Result<OpStats, CoreError> {
     let mut archive = TarArchive::new(reader);
     let entries = archive
@@ -1654,9 +2173,15 @@ fn extract_tar_selected<R: Read>(
         .map_err(|e| CoreError::Archive(format!("Failed to read TAR entries: {e}")))?;
 
     let mut matched = vec![false; targets.len()];
+    let mut budget = ExtractBudget::new(compressed_source_size);
     let mut stats = OpStats::default();
 
-    for item in entries {
+    for (count, item) in entries.enumerate() {
+        if count >= MAX_ARCHIVE_LIST_ENTRIES {
+            return Err(CoreError::Archive(format!(
+                "TAR archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+            )));
+        }
         let mut entry = item
             .map_err(|e| CoreError::Archive(format!("Failed to read TAR entry: {e}")))?;
         let raw_path = entry
@@ -1669,6 +2194,7 @@ fn extract_tar_selected<R: Read>(
             continue;
         };
         matched[idx] = true;
+        budget.count_entry()?;
 
         let entry_type = entry.header().entry_type();
         if entry_type.is_symlink() || entry_type.is_hard_link() {
@@ -1684,7 +2210,8 @@ fn extract_tar_selected<R: Read>(
             apply_unix_mode(&dest, mode, true);
             stats.processed_dirs += 1;
         } else if entry_type.is_file() || entry_type == EntryType::Regular {
-            let written = write_extracted_file(&dest, &mut entry, overwrite, canon_target)?;
+            let written =
+                write_extracted_file(&dest, &mut entry, overwrite, canon_target, &mut budget, None)?;
             apply_unix_mode(&dest, mode, false);
             stats.processed_files += 1;
             stats.total_bytes += written;
@@ -1702,10 +2229,16 @@ fn extract_7z_selected(
     overwrite: bool,
     archive_path_str: &str,
 ) -> Result<OpStats, CoreError> {
+    let arch_size = fs::metadata(arch_path).map(|m| m.len()).unwrap_or(0);
+    let mut reader = open_7z_reader(arch_path)?;
+    if reader.archive().files.len() > MAX_ARCHIVE_LIST_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "7Z archive exceeds maximum entry count ({MAX_ARCHIVE_LIST_ENTRIES})"
+        )));
+    }
     // Validate upfront that all targets exist in header metadata.
-    let header_archive = SevenZArchive::open(arch_path).map_err(map_7z_err)?;
     let mut matched = vec![false; targets.len()];
-    for entry in &header_archive.files {
+    for entry in &reader.archive().files {
         let entry_norm = normalize_zip_entry_name(entry.name());
         if let Some((idx, _)) = match_selected_target(&entry_norm, targets)? {
             matched[idx] = true;
@@ -1713,9 +2246,10 @@ fn extract_7z_selected(
     }
     ensure_all_targets_matched(targets, &matched, archive_path_str)?;
 
-    let mut reader = SevenZReader::open(arch_path, Password::empty()).map_err(map_7z_err)?;
+    let mut budget = ExtractBudget::new(Some(arch_size));
     let mut stats = OpStats::default();
     let mut extract_err: Option<CoreError> = None;
+    let mut skipped_total = 0u64;
 
     reader
         .for_each_entries(|entry, data_reader| {
@@ -1726,8 +2260,11 @@ fn extract_7z_selected(
             let rel = match match_selected_target(&entry_norm, targets) {
                 Ok(Some((_, r))) => r,
                 Ok(None) => {
-                    io::copy(data_reader, &mut io::sink())
-                        .map_err(|e| sevenz_rust::Error::io_msg(e, "skip 7z entry"))?;
+                    let remaining_skip = MAX_7Z_SKIP_BYTES.saturating_sub(skipped_total);
+                    let skipped = copy_to_sink_limited(data_reader, remaining_skip).map_err(
+                        |e| sevenz_rust2::Error::Io(e, Cow::Borrowed("skip 7z entry")),
+                    )?;
+                    skipped_total = skipped_total.saturating_add(skipped);
                     return Ok(true);
                 }
                 Err(e) => {
@@ -1735,6 +2272,10 @@ fn extract_7z_selected(
                     return Ok(false);
                 }
             };
+            if let Err(e) = budget.count_entry() {
+                extract_err = Some(e);
+                return Ok(false);
+            }
             let dest = match resolve_safe_extract_path(canon_target, &rel) {
                 Ok(d) => d,
                 Err(e) => {
@@ -1748,9 +2289,16 @@ fn extract_7z_selected(
                     return Ok(false);
                 }
                 stats.processed_dirs += 1;
-                let _ = io::copy(data_reader, &mut io::sink());
+                let _ = copy_to_sink_limited(data_reader, MAX_7Z_SKIP_BYTES);
             } else {
-                match write_extracted_file(&dest, data_reader, overwrite, canon_target) {
+                match write_extracted_file(
+                    &dest,
+                    data_reader,
+                    overwrite,
+                    canon_target,
+                    &mut budget,
+                    None,
+                ) {
                     Ok(written) => {
                         stats.processed_files += 1;
                         stats.total_bytes += written;
@@ -1816,12 +2364,23 @@ fn write_tar_entries<W: Write>(
     builder: &mut TarBuilder<W>,
     planned: &[(PathBuf, String, bool)],
 ) -> Result<(), CoreError> {
+    builder.follow_symlinks(false);
     for (src_path, inner, is_dir) in planned {
+        let lmeta = fs::symlink_metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+        if lmeta.file_type().is_symlink() {
+            continue;
+        }
         if *is_dir {
+            if !lmeta.is_dir() {
+                continue;
+            }
             builder
                 .append_dir(inner, src_path)
                 .map_err(|e| CoreError::Archive(format!("Failed to add TAR dir '{inner}': {e}")))?;
         } else {
+            if !lmeta.is_file() {
+                continue;
+            }
             builder
                 .append_path_with_name(src_path, inner)
                 .map_err(|e| CoreError::Archive(format!("Failed to add TAR file '{inner}': {e}")))?;
@@ -1836,9 +2395,19 @@ fn write_tar_entries<W: Write>(
 fn collect_local_entries_for_archive(
     src_path: &Path,
     dest_inner: &str,
+    depth: usize,
     out: &mut Vec<(PathBuf, String, bool)>,
 ) -> Result<(), CoreError> {
-    let meta = fs::metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+    if depth > MAX_WALK_DEPTH {
+        return Err(CoreError::InvalidInput(format!(
+            "Directory nesting exceeds maximum depth ({MAX_WALK_DEPTH}): {}",
+            src_path.display()
+        )));
+    }
+    let meta = fs::symlink_metadata(src_path).map_err(|e| map_io_err(e, src_path))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
     if meta.is_dir() {
         out.push((src_path.to_path_buf(), dest_inner.to_string(), true));
         let mut children: Vec<PathBuf> = Vec::new();
@@ -1856,9 +2425,9 @@ fn collect_local_entries_for_archive(
                 continue;
             }
             let child_inner = format!("{dest_inner}/{child_name}");
-            collect_local_entries_for_archive(&child, &child_inner, out)?;
+            collect_local_entries_for_archive(&child, &child_inner, depth + 1, out)?;
         }
-    } else {
+    } else if meta.is_file() {
         out.push((src_path.to_path_buf(), dest_inner.to_string(), false));
     }
     Ok(())
@@ -1886,11 +2455,11 @@ fn prepare_extract_target_dir(target_dir: &str) -> Result<PathBuf, CoreError> {
 
 /// Validates and converts an archive entry name into a strictly relative
 /// `PathBuf`, rejecting any zip-slip traversal (`..`, absolute paths, drive
-/// letters, or NUL bytes).
+/// letters, NUL bytes, or control characters).
 fn sanitize_archive_rel_path(raw_name: &str) -> Result<PathBuf, CoreError> {
-    if raw_name.contains('\0') {
+    if security::contains_control_chars(raw_name) {
         return Err(CoreError::Archive(format!(
-            "Unsafe archive entry path (contains NUL): {raw_name}"
+            "Unsafe archive entry path (contains control characters): {raw_name}"
         )));
     }
 
@@ -1995,27 +2564,65 @@ fn write_extracted_file<R: Read + ?Sized>(
     reader: &mut R,
     overwrite: bool,
     canon_target: &Path,
+    budget: &mut ExtractBudget,
+    entry_compressed_size: Option<u64>,
 ) -> Result<u64, CoreError> {
     if let Some(parent) = dest.parent() {
         ensure_parent_chain_safe(parent, canon_target)?;
     }
 
-    if let Ok(lmeta) = fs::symlink_metadata(dest) {
-        if !overwrite {
-            return Err(CoreError::AlreadyExists(
-                dest.to_string_lossy().into_owned(),
-            ));
-        }
-        if lmeta.file_type().is_symlink() {
-            fs::remove_file(dest).map_err(|e| map_io_err(e, dest))?;
-        } else if lmeta.is_dir() {
-            fs::remove_dir_all(dest).map_err(|e| map_io_err(e, dest))?;
+    if overwrite {
+        match fs::symlink_metadata(dest) {
+            Ok(lmeta) => {
+                if lmeta.file_type().is_symlink() {
+                    return Err(CoreError::Archive(format!(
+                        "Refusing to overwrite symlink during extraction: {}",
+                        dest.display()
+                    )));
+                }
+                if lmeta.is_dir() {
+                    return Err(CoreError::Archive(format!(
+                        "Refusing to overwrite directory with file during extraction: {}",
+                        dest.display()
+                    )));
+                }
+                if !lmeta.is_file() {
+                    return Err(CoreError::Archive(format!(
+                        "Refusing to overwrite non-regular file during extraction: {}",
+                        dest.display()
+                    )));
+                }
+                fs::remove_file(dest).map_err(|e| map_io_err(e, dest))?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(map_io_err(e, dest)),
         }
     }
 
-    let mut out = File::create(dest).map_err(|e| map_io_err(e, dest))?;
-    let written = io::copy(reader, &mut out).map_err(CoreError::Io)?;
+    // `create_new(true)` (`O_CREAT | O_EXCL`) atomically refuses symlinks and concurrent squats.
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| map_io_err(e, dest))?;
+    let mut partial_guard = TempFileGuard::new(dest.to_path_buf());
+
+    let mut chunk = vec![0u8; EXTRACT_COPY_CHUNK_BYTES];
+    let mut written = 0u64;
+    loop {
+        let n = reader.read(&mut chunk).map_err(map_archive_stream_io)?;
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        budget.check_output_bytes(written, entry_compressed_size)?;
+        out.write_all(&chunk[..n]).map_err(CoreError::Io)?;
+    }
     out.flush().map_err(CoreError::Io)?;
+    drop(out);
+
+    budget.record_bytes(written);
+    partial_guard.disarm();
     Ok(written)
 }
 
@@ -2085,11 +2692,22 @@ fn validate_existing_archive_file(archive_path: &str) -> Result<PathBuf, CoreErr
             "Archive path cannot be empty".to_string(),
         ));
     }
+    if archive_path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Archive path cannot contain null bytes".to_string(),
+        ));
+    }
     let path = PathBuf::from(archive_path);
     let meta = fs::metadata(&path).map_err(|e| map_io_err(e, &path))?;
     if meta.is_dir() {
         return Err(CoreError::InvalidInput(format!(
             "Archive path is a directory: {}",
+            path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Archive path is not a regular file: {}",
             path.display()
         )));
     }
@@ -2126,9 +2744,9 @@ fn clean_split_inner(raw: &str) -> String {
 }
 
 fn normalize_inner_dir(raw: &str) -> Result<String, CoreError> {
-    if raw.contains('\0') {
+    if security::contains_control_chars(raw) {
         return Err(CoreError::InvalidInput(
-            "Inner path cannot contain NUL bytes".to_string(),
+            "Inner path cannot contain control characters".to_string(),
         ));
     }
     let unified = raw.replace('\\', "/");
@@ -2179,9 +2797,9 @@ fn validate_entry_name(name: &str) -> Result<(), CoreError> {
             "Invalid entry name: {name}"
         )));
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if name.contains('/') || name.contains('\\') || security::contains_control_chars(name) {
         return Err(CoreError::InvalidInput(format!(
-            "Entry name cannot contain path separators or null bytes: {name}"
+            "Entry name cannot contain path separators or control characters: {name}"
         )));
     }
     Ok(())
@@ -2217,8 +2835,8 @@ fn create_sibling_temp_file(target: &Path) -> Result<(File, TempFileGuard), Core
     let pid = std::process::id();
 
     for _ in 0..64 {
-        let seq = TEMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-        let tmp_name = format!(".rs_archive_tmp_{pid}_{seq}.tmp");
+        let token = security::generate_random_token_hex(12);
+        let tmp_name = format!(".rs_archive_tmp_{pid}_{token}.tmp");
         let tmp_path = parent.join(tmp_name);
         match OpenOptions::new()
             .read(true)
@@ -2546,14 +3164,63 @@ fn map_io_err(err: io::Error, path: &Path) -> CoreError {
     }
 }
 
+fn map_archive_stream_io(err: io::Error) -> CoreError {
+    CoreError::Archive(format!("Corrupted or invalid archive stream: {err}"))
+}
+
+fn map_archive_read_err(err: CoreError) -> CoreError {
+    match err {
+        CoreError::Io(io_err) => map_archive_stream_io(io_err),
+        other => other,
+    }
+}
+
 fn map_zip_err(err: zip::result::ZipError) -> CoreError {
     match err {
-        zip::result::ZipError::Io(io_err) => CoreError::Io(io_err),
+        zip::result::ZipError::Io(io_err) => match io_err.kind() {
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof | ErrorKind::InvalidInput => {
+                map_archive_stream_io(io_err)
+            }
+            _ => CoreError::Io(io_err),
+        },
         zip::result::ZipError::FileNotFound => CoreError::NotFound("ZIP entry not found".to_string()),
         other => CoreError::Archive(other.to_string()),
     }
 }
 
-fn map_7z_err(err: sevenz_rust::Error) -> CoreError {
+fn map_7z_err(err: sevenz_rust2::Error) -> CoreError {
     CoreError::Archive(err.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limited_writer_aborts_xz_decompression_beyond_cap() {
+        let payload = vec![0x42u8; 64 * 1024];
+        let mut compressed = Vec::new();
+        lzma_rs::xz_compress(&mut Cursor::new(&payload), &mut compressed).unwrap();
+
+        let mut capped = LimitedWriter::new(1024);
+        let err = lzma_rs::xz_decompress(&mut Cursor::new(&compressed), &mut capped)
+            .expect_err("LimitedWriter must reject XZ output exceeding cap");
+        assert!(err.to_string().contains("safety limit") || capped.inner.len() <= 1024);
+    }
+
+    #[test]
+    fn extract_budget_enforces_entry_size_total_and_ratio_ceilings() {
+        let mut budget = ExtractBudget::new(Some(1024));
+        assert!(budget.check_output_bytes(MAX_EXTRACT_ENTRY_BYTES + 1, None).is_err());
+        assert!(budget
+            .check_output_bytes(MAX_EXTRACT_RATIO_TRIGGER_BYTES + 1, Some(1024))
+            .is_err());
+        budget.record_bytes(MAX_EXTRACT_TOTAL_BYTES);
+        assert!(budget.check_output_bytes(1, None).is_err());
+
+        let mut entry_budget = ExtractBudget::new(None);
+        entry_budget.entries = MAX_EXTRACT_ENTRIES;
+        assert!(entry_budget.count_entry().is_err());
+    }
+}
+

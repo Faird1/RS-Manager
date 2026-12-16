@@ -11,13 +11,13 @@ All manifest permissions and providers are configured idempotently by `scripts/i
 | Permission / Provider | Android API Scope | Purpose |
 | :--- | :--- | :--- |
 | `android.permission.MANAGE_EXTERNAL_STORAGE` | API 30+ (Android 11+) | Grants direct filesystem read/write access to `/storage/emulated/0` across all file types, archives, and directories. |
-| `android.permission.READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` | API 23–29 (Android 6–10) | Legacy external storage read/write access (`android:requestLegacyExternalStorage="true"`). |
+| `android.permission.READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`) / `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="29"`) | Legacy external storage | Scoped legacy external storage read/write access (`android:requestLegacyExternalStorage="true"`). |
 | `android.permission.REQUEST_INSTALL_PACKAGES` | API 26+ (Android 8+) | Allows launching the system package installer for local, modified, or merged `.apk` files via `FileProvider`. |
 | `android.permission.QUERY_ALL_PACKAGES` | API 30+ (Android 11+) | Enables `PackageManager.getInstalledApplications` to list and extract installed `.apk` files. |
 | `android.permission.INTERNET` | All | Required for WebDAV/FTP remote clients and the local Wi-Fi HTTP file server. |
 | `android.permission.ACCESS_WIFI_STATE` | All | Allows detecting the active LAN interface for the Wi-Fi transfer server URL. |
-| `androidx.core.content.FileProvider` | All | Exposes local files safely as `content://dev.rsmanager.app.fileprovider/...` URIs for "Open With", system sharing, and APK installation. |
-| `rikka.shizuku.ShizukuProvider` | API 23+ | Required by Shizuku (`dev.rikka.shizuku:provider:13.1.5`) with `INTERACT_ACROSS_USERS_FULL` to receive Shizuku binder handles. |
+| `androidx.core.content.FileProvider` (`exported="false"`) | All | Exposes scoped `content://dev.rsmanager.app.fileprovider/...` URIs strictly for external storage (`external`, `external_files`, `external_cache`) and temporary `cache/shared/` staging (does not expose `<root-path>` or broad `<files-path>`; app private `dataDir` is blocked). |
+| `rikka.shizuku.ShizukuProvider` (`exported="true"`) | API 23+ | Required by Shizuku API `13.1.5` (`dev.rikka.shizuku:provider:13.1.5`) to receive Binder handles from the privileged Shizuku service. Must remain `android:exported="true"` and is protected by `android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"` (`signature\|privileged`, inaccessible to third-party apps). |
 
 ### First-Launch Storage Grant (Android 11+)
 
@@ -36,8 +36,8 @@ On first launch on Android 11+, `MainActivity.kt` checks `Environment.isExternal
 - Gradle dependencies added by `scripts/init-android.sh`:
   - `dev.rikka.shizuku:api:13.1.5`
   - `dev.rikka.shizuku:provider:13.1.5`
-- Manifest provider: `rikka.shizuku.ShizukuProvider` with authority `${applicationId}.shizuku`.
-- `MainActivity.kt` exposes `getShizukuStatus()`, `requestShizukuPermission()`, and `execShizukuCommand(command)` on `window.AndroidBridge`.
+- Manifest provider: `rikka.shizuku.ShizukuProvider` with authority `${applicationId}.shizuku`, `android:exported="true"`, `android:multiprocess="false"`, `android:enabled="true"`, and `android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"`.
+- `MainActivity.kt` exposes `getShizukuStatus()`, `requestShizukuPermission()`, and `execShizukuCommand(command)` on `window.AndroidBridge`. Every `@JavascriptInterface` method validates `isTrustedBridgeOrigin()` on the UI thread (permitting strictly `http(s)://tauri.localhost`, plus `localhost`/`127.0.0.1` only in debuggable builds) and hardens WebView `WebSettings` (`allowFileAccess = false`, `allowContentAccess = false`, `MIXED_CONTENT_NEVER_ALLOW`, etc.).
 
 ### Enabling Shizuku on a Device
 
@@ -51,8 +51,8 @@ On first launch on Android 11+, `MainActivity.kt` checks `Environment.isExternal
 
 ### Operations Accelerated by Shizuku
 
-- **Shell Terminal**: commands execute via the Shizuku process interface instead of the unprivileged app sandbox.
-- **Silent / Direct APK Installation**: when installing a modified or merged APK with Shizuku active, RS Manager runs `pm install -r "<path>"` directly through Shizuku instead of only opening the interactive package installer UI.
+- **Shell Terminal**: interactive commands execute via Shizuku with a 30-second timeout, a `1 MiB` captured output limit, and guaranteed `destroyForcibly()` process cleanup.
+- **Silent / Direct APK Installation**: `installApk` validates `.apk` extension, regular-file canonical path (blocking `applicationInfo.dataDir`), and ZIP header (`PK\x03\x04`), then executes `arrayOf("pm", "install", "-r", canonicalPath)` directly via Shizuku **without** a `sh -c` shell wrapper. If direct path access fails, it streams the APK bytes directly to `arrayOf("pm", "install", "-r", "-S", apkSize)` over `stdin` without invoking `sh -c` or `cat`.
 
 ---
 
@@ -62,10 +62,16 @@ On rooted Android devices (Magisk, KernelSU, APatch) or Linux hosts with `su` av
 
 1. Switch the privilege mode selector to **Root** in the navigation drawer or **Settings → Privileged Access**.
 2. RS Manager calls `set_privilege_mode("root")` (which synchronizes `get_root_mode() == true` in `rs-core`).
-3. Shell commands executed through `run_shell_command(..., use_root = true)` invoke `su -c "<command>"` and return `stdout`, `stderr`, and the process exit code.
+3. Shell commands executed through `run_shell_command(..., use_root = true)` and `run_root_helper` verify that `PRIVILEGE_MODE == "root"`, reject NUL bytes, resolve canonical binary paths (`/system/bin/su`, `/system/xbin/su`, `/sbin/su`, `/usr/bin/su`, `/bin/su`) before PATH fallback, and enforce a 30-second timeout and `2 MiB` output cap per stream.
 
-### Security Notes
+---
 
-- RS Manager defaults to **Normal** mode on startup; elevated modes (`Shizuku` or `Root`) are opt-in.
-- Local Wi-Fi Share binds to the local network only while explicitly started by the user and stops immediately when toggled off.
-- `android:usesCleartextTraffic="true"` is declared so users can connect to local-network HTTP WebDAV servers and the built-in LAN Wi-Fi transfer server.
+## Security Controls & Notes
+
+- **Opt-in Privilege Model:** RS Manager starts in **Normal** mode on launch; elevated modes (`Shizuku` or `Root`) are opt-in.
+- **Network Security Config (No Global Cleartext):** Release APKs do **not** declare `android:usesCleartextTraffic="true"`. `scripts/init-android.sh` wires `res/xml/network_security_config.xml` with `<base-config cleartextTrafficPermitted="false">` (trusting system CAs only) and permits cleartext strictly for `localhost`, `127.0.0.1`, and `tauri.localhost` (`includeSubdomains="false"`). Rust's native POSIX sockets (used for user-initiated LAN WebDAV/FTP and Wi-Fi Share) operate independently of Android's Java `NetworkSecurityPolicy`.
+- **Backup & Data Extraction Disabled:** `AndroidManifest.xml` sets `android:allowBackup="false"`, `android:fullBackupContent="@xml/backup_rules"`, and `android:dataExtractionRules="@xml/data_extraction_rules"` so signing keystores (`keystores/`) and saved credentials (`connections.json`) are excluded from Auto Backup, `adb backup`, and Android 12+ device-to-device transfer.
+- **Scoped File Sharing:** `res/xml/file_paths.xml` does not include `<root-path>` or broad `<files-path>`, and `resolveSafeShareableFile()` rejects any path resolving inside `applicationInfo.dataDir`, `/proc`, `/sys`, or `/dev`. Out-of-root external files are staged with a `512 MiB` cap into `cacheDir/shared/` (wiped on startup).
+- **Wi-Fi Share Authentication:** The local Wi-Fi HTTP server only runs while explicitly enabled, requires per-session CSPRNG authentication (`rsmanager` + session PIN/token) plus CSRF validation on uploads, and refuses to overwrite existing files or follow symlinks.
+
+See [SECURITY.md](../SECURITY.md) for the complete threat model and security policy.

@@ -65,6 +65,7 @@ fn test_net_connections_crud_persistence() {
         username: Some("alice".to_string()),
         password: Some("pass".to_string()),
         base_path: "/dav/".to_string(),
+        has_password: false,
     })
     .expect("save conn 1");
 
@@ -72,8 +73,10 @@ fn test_net_connections_crud_persistence() {
     assert_eq!(saved1.protocol, "webdav");
     assert_eq!(saved1.port, 80);
     assert_eq!(saved1.base_path, "/dav");
+    assert!(saved1.password.is_none());
+    assert!(saved1.has_password);
 
-    // Update existing connection in place
+    // Update existing connection in place (password: None preserves stored secret)
     let mut updated1 = saved1.clone();
     updated1.label = "Home WebDAV Updated".to_string();
     updated1.port = 8080;
@@ -81,6 +84,8 @@ fn test_net_connections_crud_persistence() {
     assert_eq!(updated1.id, saved1.id);
     assert_eq!(updated1.label, "Home WebDAV Updated");
     assert_eq!(updated1.port, 8080);
+    assert!(updated1.password.is_none());
+    assert!(updated1.has_password);
 
     // Insert second connection
     let saved2 = net_shell::save_net_connection(NetConnectionConfig {
@@ -92,15 +97,22 @@ fn test_net_connections_crud_persistence() {
         username: None,
         password: None,
         base_path: "/".to_string(),
+        has_password: false,
     })
     .expect("save conn 2");
     assert_eq!(saved2.id, "my-ftp");
     assert_eq!(saved2.base_path, "");
+    assert!(saved2.password.is_none());
+    assert!(!saved2.has_password);
 
     let all = net_shell::list_net_connections().expect("list two");
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].label, "Home WebDAV Updated");
+    assert!(all[0].password.is_none());
+    assert!(all[0].has_password);
     assert_eq!(all[1].id, "my-ftp");
+    assert!(all[1].password.is_none());
+    assert!(!all[1].has_password);
 
     // Delete first connection
     net_shell::delete_net_connection(&saved1.id).expect("delete conn 1");
@@ -131,25 +143,56 @@ fn test_wifi_share_browse_download_upload_and_stop() {
         .urls
         .iter()
         .any(|u| u == &format!("http://127.0.0.1:{port}")));
+    let auth_token = status.auth_token.clone().expect("session auth token");
+    assert_eq!(auth_token.len(), 24);
+    assert_eq!(status.auth_username.as_deref(), Some("rsmanager"));
 
     let queried = net_shell::wifi_share_status().expect("status");
     assert_eq!(queried, status);
 
     let base_url = format!("http://127.0.0.1:{port}");
+    let auth_header = format!(
+        "Basic {}",
+        BASE64_STANDARD.encode(format!("rsmanager:{auth_token}"))
+    );
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
 
-    // 1. Browse root HTML
-    let html = ureq::get(&format!("{base_url}/"))
+    // 0. Unauthenticated request must be rejected with 401 + WWW-Authenticate
+    let unauth_err = agent.get(&format!("{base_url}/")).call().unwrap_err();
+    match unauth_err {
+        ureq::Error::Status(code, resp) => {
+            assert_eq!(code, 401);
+            assert!(resp
+                .header("WWW-Authenticate")
+                .is_some_and(|v| v.contains("Basic")));
+        }
+        other => panic!("expected HTTP 401 for unauth GET /, got {other:?}"),
+    }
+
+    // 1. Browse root HTML (authenticated) and extract CSRF token
+    let root_resp = agent
+        .get(&format!("{base_url}/"))
+        .set("Authorization", &auth_header)
         .call()
-        .expect("GET /")
-        .into_string()
-        .expect("body");
+        .expect("GET /");
+    let csrf_token = root_resp
+        .header("X-RS-Wifi-Csrf")
+        .expect("X-RS-Wifi-Csrf header")
+        .to_string();
+    assert!(!csrf_token.is_empty());
+    let html = root_resp.into_string().expect("body");
     assert!(html.contains("RS Manager"));
     assert!(html.contains("Удалённое управление"));
     assert!(html.contains("hello.txt"));
     assert!(html.contains("sub"));
+    assert!(html.contains(&format!(
+        r#"<input type="hidden" name="_csrf" value="{csrf_token}">"#
+    )));
 
     // 2. Browse subdirectory
-    let sub_html = ureq::get(&format!("{base_url}/?path=sub"))
+    let sub_html = agent
+        .get(&format!("{base_url}/?path=sub"))
+        .set("Authorization", &auth_header)
         .call()
         .expect("GET /?path=sub")
         .into_string()
@@ -157,7 +200,9 @@ fn test_wifi_share_browse_download_upload_and_stop() {
     assert!(sub_html.contains("nested.bin"));
 
     // 3. Download file
-    let downloaded = ureq::get(&format!("{base_url}/download?path=hello.txt"))
+    let downloaded = agent
+        .get(&format!("{base_url}/download?path=hello.txt"))
+        .set("Authorization", &auth_header)
         .call()
         .expect("GET /download")
         .into_string()
@@ -166,7 +211,9 @@ fn test_wifi_share_browse_download_upload_and_stop() {
 
     // 4. Download nested binary file
     let mut nested_bytes = Vec::new();
-    ureq::get(&format!("{base_url}/download?path=sub/nested.bin"))
+    agent
+        .get(&format!("{base_url}/download?path=sub/nested.bin"))
+        .set("Authorization", &auth_header)
         .call()
         .expect("GET nested")
         .into_reader()
@@ -175,7 +222,9 @@ fn test_wifi_share_browse_download_upload_and_stop() {
     assert_eq!(nested_bytes, b"\x00\x01\x02RS");
 
     // 5. Path traversal attempt must be rejected with 403
-    let traversal_err = ureq::get(&format!("{base_url}/download?path=../../etc/passwd"))
+    let traversal_err = agent
+        .get(&format!("{base_url}/download?path=../../etc/passwd"))
+        .set("Authorization", &auth_header)
         .call()
         .unwrap_err();
     match traversal_err {
@@ -183,8 +232,11 @@ fn test_wifi_share_browse_download_upload_and_stop() {
         other => panic!("expected HTTP 403 for traversal, got {other:?}"),
     }
 
-    // 6. Raw POST upload
-    let raw_resp = ureq::post(&format!("{base_url}/upload?path=sub&filename=raw_upload.txt"))
+    // 6. Raw POST upload (authenticated + CSRF header)
+    let raw_resp = agent
+        .post(&format!("{base_url}/upload?path=sub&filename=raw_upload.txt"))
+        .set("Authorization", &auth_header)
+        .set("X-RS-Wifi-Csrf", &csrf_token)
         .set("Content-Type", "application/octet-stream")
         .send_bytes(b"raw uploaded payload")
         .expect("POST raw upload");
@@ -194,19 +246,22 @@ fn test_wifi_share_browse_download_upload_and_stop() {
         b"raw uploaded payload"
     );
 
-    // 7. Multipart POST upload
+    // 7. Multipart POST upload (authenticated + _csrf hidden field, no auto-redirect)
     let boundary = "----RSManagerBoundary77";
     let multipart_body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"mp.txt\"\r\nContent-Type: text/plain\r\n\r\nmultipart hello\r\n--{boundary}--\r\n"
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf_token}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"mp.txt\"\r\nContent-Type: text/plain\r\n\r\nmultipart hello\r\n--{boundary}--\r\n"
     );
-    let mp_resp = ureq::post(&format!("{base_url}/upload?path="))
+    let mp_resp = agent
+        .post(&format!("{base_url}/upload?path="))
+        .set("Authorization", &auth_header)
         .set(
             "Content-Type",
             &format!("multipart/form-data; boundary={boundary}"),
         )
         .send_bytes(multipart_body.as_bytes())
         .expect("POST multipart upload");
-    assert!(mp_resp.status() == 200 || mp_resp.status() == 303);
+    assert_eq!(mp_resp.status(), 303);
+    assert_eq!(mp_resp.header("Location"), Some("/"));
     assert_eq!(
         fs::read(shared.path().join("mp.txt")).expect("read multipart upload"),
         b"multipart hello"
@@ -217,9 +272,13 @@ fn test_wifi_share_browse_download_upload_and_stop() {
     assert!(!stopped.running);
     assert!(stopped.port.is_none());
     assert!(stopped.urls.is_empty());
+    assert!(stopped.auth_token.is_none());
+    assert!(stopped.auth_username.is_none());
 
     let after_stop = net_shell::wifi_share_status().expect("status after stop");
     assert!(!after_stop.running);
+    assert!(after_stop.auth_token.is_none());
+    assert!(after_stop.auth_username.is_none());
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
 }
 
@@ -338,6 +397,7 @@ fn test_webdav_propfind_get_put_against_mock_server() {
         username: Some("alice".to_string()),
         password: Some("secret".to_string()),
         base_path: "/dav".to_string(),
+        has_password: false,
     })
     .expect("save webdav conn");
 
@@ -477,6 +537,7 @@ fn test_ftp_list_download_upload_against_mock_server() {
         username: Some("bob".to_string()),
         password: Some("pw".to_string()),
         base_path: String::new(),
+        has_password: false,
     })
     .expect("save ftp conn");
 
@@ -530,6 +591,7 @@ fn test_sftp_returns_informative_unsupported() {
         username: Some("root".to_string()),
         password: None,
         base_path: String::new(),
+        has_password: false,
     })
     .expect("save sftp");
 

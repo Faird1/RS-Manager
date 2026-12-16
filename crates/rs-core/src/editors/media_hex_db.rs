@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -16,14 +16,26 @@ use crate::models::{
     EncodedTextDocument, FileEntry, HexBytePatch, HexChunk, MediaPreview, SqliteDbOverview,
     SqliteTablePage, SqliteTableSummary,
 };
+use crate::security;
 
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_MEDIA_MAX_BYTES: usize = 10 * 1024 * 1024;
+const MAX_MEDIA_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEX_CHUNK_LEN: usize = 65_536;
 const HEX_SEARCH_CHUNK_SIZE: usize = 64 * 1024;
+const MAX_HEX_SEARCH_HITS: usize = 10_000;
+const MAX_HEX_SEARCH_SCAN_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_HEX_SKIP_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_HEX_PATCH_EXTEND_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_HEX_PATCH_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const BINARY_INSPECT_BYTES: usize = 8 * 1024;
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const SQLITE_MAX_BTREE_DEPTH: usize = 64;
+const MAX_SQLITE_QUERY_LIMIT: usize = 10_000;
+const MAX_SQLITE_MASTER_ROWS: usize = 50_000;
+const MAX_SQLITE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SQLITE_PREALLOC_BYTES: usize = 64 * 1024;
+const TEMP_WRITE_ATTEMPTS: usize = 16;
 
 // ============================================================================
 // 1. Multi-Encoding Text Engine
@@ -192,6 +204,11 @@ pub fn write_encoded_text(
     if path.trim().is_empty() {
         return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
     }
+    if path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
     if split_archive_path(path).is_some() {
         return Err(CoreError::Unsupported(
             "Direct text writes inside archive virtual paths are not supported".to_string(),
@@ -203,14 +220,122 @@ pub fn write_encoded_text(
     let encoded_bytes = enc_kind.encode(&normalized);
 
     let target = Path::new(path);
-    if target.is_dir() {
-        return Err(CoreError::InvalidInput(format!(
-            "Target path is a directory: {path}"
-        )));
+    write_file_atomic_no_symlink(target, &encoded_bytes)?;
+    entry_from_path(target)
+}
+
+struct AtomicTempGuard {
+    path: Option<PathBuf>,
+}
+
+impl AtomicTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
     }
 
-    fs::write(target, &encoded_bytes).map_err(|e| map_io_err(e, target))?;
-    entry_from_path(target)
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for AtomicTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn check_regular_write_dest(path: &Path) -> Result<Option<fs::Permissions>, CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(lmeta) => {
+            if lmeta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to write through symbolic link: {}",
+                    path.display()
+                )));
+            }
+            if lmeta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target path is a directory: {}",
+                    path.display()
+                )));
+            }
+            if !lmeta.is_file() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target path is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(Some(lmeta.permissions()))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(map_io_err(e, path)),
+    }
+}
+
+fn write_file_atomic_no_symlink(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let existing_perms = check_regular_write_dest(target)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!(
+                "Target path has invalid file name: {}",
+                target.display()
+            ))
+        })?;
+
+    let mut created: Option<(File, PathBuf)> = None;
+    for _ in 0..TEMP_WRITE_ATTEMPTS {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".{file_name}.rs_tmp_{token}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(e, &candidate)),
+        }
+    }
+
+    let (mut tmp_file, tmp_path) = created.ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary file",
+        ))
+    })?;
+    let mut guard = AtomicTempGuard::new(tmp_path.clone());
+
+    tmp_file
+        .write_all(bytes)
+        .map_err(|e| map_io_err(e, &tmp_path))?;
+    tmp_file.flush().map_err(|e| map_io_err(e, &tmp_path))?;
+    if let Some(perms) = existing_perms {
+        let _ = tmp_file.set_permissions(perms);
+    }
+    drop(tmp_file);
+
+    check_regular_write_dest(target)?;
+    #[cfg(windows)]
+    {
+        if fs::symlink_metadata(target).is_ok() {
+            fs::remove_file(target).map_err(|e| map_io_err(e, target))?;
+        }
+    }
+    fs::rename(&tmp_path, target).map_err(|e| map_io_err(e, target))?;
+    guard.disarm();
+    Ok(())
 }
 
 fn detect_encoding(bytes: &[u8]) -> TextEncodingKind {
@@ -359,6 +484,11 @@ pub fn read_hex_chunk(path: &str, offset: u64, length: usize) -> Result<HexChunk
     if path.trim().is_empty() {
         return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
     }
+    if path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
 
     let capped_len = length.clamp(1, MAX_HEX_CHUNK_LEN);
 
@@ -372,13 +502,25 @@ pub fn read_hex_chunk(path: &str, offset: u64, length: usize) -> Result<HexChunk
                 "Cannot read hex chunk from directory: {path}"
             )));
         }
+        if !meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Cannot read hex chunk from non-regular file: {path}"
+            )));
+        }
         let total_size = meta.len();
         let mut buf = Vec::new();
         if offset < total_size {
             let mut file = File::open(p).map_err(|e| map_io_err(e, p))?;
+            if !file.metadata().map_err(|e| map_io_err(e, p))?.is_file() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Cannot read hex chunk from non-regular file: {path}"
+                )));
+            }
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| map_io_err(e, p))?;
-            let to_read = (capped_len as u64).min(total_size - offset) as usize;
+            let remaining = total_size - offset;
+            let to_read = usize::try_from((capped_len as u64).min(remaining))
+                .unwrap_or(MAX_HEX_CHUNK_LEN);
             buf.reserve(to_read);
             file.take(to_read as u64)
                 .read_to_end(&mut buf)
@@ -410,6 +552,11 @@ pub fn patch_hex_bytes(path: &str, patches: &[HexBytePatch]) -> Result<FileEntry
     if path.trim().is_empty() {
         return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
     }
+    if path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
     if split_archive_path(path).is_some() {
         return Err(CoreError::Unsupported(
             "Direct hex patching inside archive virtual paths is not supported".to_string(),
@@ -417,11 +564,55 @@ pub fn patch_hex_bytes(path: &str, patches: &[HexBytePatch]) -> Result<FileEntry
     }
 
     let p = Path::new(path);
-    let meta = fs::metadata(p).map_err(|e| map_io_err(e, p))?;
-    if meta.is_dir() {
+    let lmeta = fs::symlink_metadata(p).map_err(|e| map_io_err(e, p))?;
+    if lmeta.file_type().is_symlink() {
+        return Err(CoreError::PermissionDenied(format!(
+            "Refusing to patch symbolic link: {path}"
+        )));
+    }
+    if lmeta.is_dir() {
         return Err(CoreError::InvalidInput(format!(
             "Cannot patch hex bytes on directory: {path}"
         )));
+    }
+    if !lmeta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot patch hex bytes on non-regular file: {path}"
+        )));
+    }
+
+    let max_allowed_offset = lmeta.len().saturating_add(MAX_HEX_PATCH_EXTEND_BYTES);
+    let mut total_patch_bytes: usize = 0;
+    for patch in patches {
+        if patch.bytes.is_empty() {
+            continue;
+        }
+        total_patch_bytes = total_patch_bytes
+            .checked_add(patch.bytes.len())
+            .ok_or_else(|| CoreError::InvalidInput("Total patch byte count overflow".to_string()))?;
+        if total_patch_bytes > MAX_HEX_PATCH_TOTAL_BYTES {
+            return Err(CoreError::InvalidInput(format!(
+                "Total hex patch bytes exceed limit ({MAX_HEX_PATCH_TOTAL_BYTES} bytes)"
+            )));
+        }
+        if patch.offset > max_allowed_offset {
+            return Err(CoreError::InvalidInput(format!(
+                "Hex patch offset {} exceeds maximum allowed offset {} (file size {} + {} bytes)",
+                patch.offset,
+                max_allowed_offset,
+                lmeta.len(),
+                MAX_HEX_PATCH_EXTEND_BYTES
+            )));
+        }
+        let patch_end = patch
+            .offset
+            .checked_add(patch.bytes.len() as u64)
+            .ok_or_else(|| CoreError::InvalidInput("Hex patch offset overflow".to_string()))?;
+        if patch_end > max_allowed_offset {
+            return Err(CoreError::InvalidInput(format!(
+                "Hex patch end {patch_end} exceeds maximum allowed offset {max_allowed_offset}"
+            )));
+        }
     }
 
     let mut file = OpenOptions::new()
@@ -429,6 +620,11 @@ pub fn patch_hex_bytes(path: &str, patches: &[HexBytePatch]) -> Result<FileEntry
         .write(true)
         .open(p)
         .map_err(|e| map_io_err(e, p))?;
+    if !file.metadata().map_err(|e| map_io_err(e, p))?.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot patch hex bytes on non-regular file: {path}"
+        )));
+    }
 
     for patch in patches {
         if patch.bytes.is_empty() {
@@ -454,6 +650,11 @@ pub fn search_hex_bytes(
     if path.trim().is_empty() {
         return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
     }
+    if path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
 
     let needle = if is_hex {
         parse_hex_pattern(pattern_hex_or_ascii)?
@@ -466,17 +667,24 @@ pub fn search_hex_bytes(
         pattern_hex_or_ascii.as_bytes().to_vec()
     };
 
-    if max_hits == 0 {
+    let capped_hits = max_hits.min(MAX_HEX_SEARCH_HITS);
+    if capped_hits == 0 {
         return Ok(Vec::new());
     }
 
     if let Some((archive_path, entry_name)) = split_archive_path(path) {
         let p = Path::new(archive_path);
+        let meta = fs::metadata(p).map_err(|e| map_io_err(e, p))?;
+        if !meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Archive path is not a regular file: {archive_path}"
+            )));
+        }
         let file = File::open(p).map_err(|e| map_io_err(e, p))?;
         let mut archive = ZipArchive::new(file)
             .map_err(|e| CoreError::Archive(format!("{archive_path}: {e}")))?;
         let mut entry = open_zip_entry(&mut archive, archive_path, entry_name)?;
-        return search_reader_streaming(&mut entry, &needle, max_hits);
+        return search_reader_streaming(&mut entry, &needle, capped_hits);
     }
 
     let p = Path::new(path);
@@ -486,9 +694,19 @@ pub fn search_hex_bytes(
             "Cannot search hex bytes in directory: {path}"
         )));
     }
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot search hex bytes in non-regular file: {path}"
+        )));
+    }
 
     let mut file = File::open(p).map_err(|e| map_io_err(e, p))?;
-    search_reader_streaming(&mut file, &needle, max_hits)
+    if !file.metadata().map_err(|e| map_io_err(e, p))?.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot search hex bytes in non-regular file: {path}"
+        )));
+    }
+    search_reader_streaming(&mut file, &needle, capped_hits)
 }
 
 fn search_reader_streaming<R: Read>(
@@ -500,13 +718,14 @@ fn search_reader_streaming<R: Read>(
     let overlap = needle_len.saturating_sub(1);
     let read_block_size = HEX_SEARCH_CHUNK_SIZE.max(needle_len);
 
+    let mut limited = reader.take(MAX_HEX_SEARCH_SCAN_BYTES);
     let mut hits = Vec::new();
-    let mut buf = Vec::with_capacity(overlap + read_block_size);
+    let mut buf = Vec::with_capacity(overlap.saturating_add(read_block_size));
     let mut read_chunk = vec![0u8; read_block_size];
     let mut buf_start_offset: u64 = 0;
 
     loop {
-        let bytes_read = reader.read(&mut read_chunk)?;
+        let bytes_read = limited.read(&mut read_chunk)?;
         if bytes_read == 0 {
             break;
         }
@@ -527,12 +746,12 @@ fn search_reader_streaming<R: Read>(
         }
 
         if overlap == 0 {
-            buf_start_offset += buf.len() as u64;
+            buf_start_offset = buf_start_offset.saturating_add(buf.len() as u64);
             buf.clear();
         } else if buf.len() > overlap {
             let drain_len = buf.len() - overlap;
             buf.drain(..drain_len);
-            buf_start_offset += drain_len as u64;
+            buf_start_offset = buf_start_offset.saturating_add(drain_len as u64);
         }
     }
 
@@ -615,7 +834,18 @@ fn read_archive_hex_slice(
     offset: u64,
     length: usize,
 ) -> Result<(Vec<u8>, u64), CoreError> {
+    if offset > MAX_ARCHIVE_HEX_SKIP_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "Archive hex offset {offset} exceeds maximum skip limit ({MAX_ARCHIVE_HEX_SKIP_BYTES} bytes)"
+        )));
+    }
     let p = Path::new(archive_path);
+    let meta = fs::metadata(p).map_err(|e| map_io_err(e, p))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Archive path is not a regular file: {archive_path}"
+        )));
+    }
     let file = File::open(p).map_err(|e| map_io_err(e, p))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| CoreError::Archive(format!("{archive_path}: {e}")))?;
@@ -629,15 +859,18 @@ fn read_archive_hex_slice(
     let mut skipped = 0u64;
     let mut discard = [0u8; 8192];
     while skipped < offset {
-        let want = ((offset - skipped) as usize).min(discard.len());
+        let want = usize::try_from((offset - skipped).min(discard.len() as u64))
+            .unwrap_or(discard.len());
         let n = entry.read(&mut discard[..want])?;
         if n == 0 {
             return Ok((Vec::new(), total_size));
         }
-        skipped += n as u64;
+        skipped = skipped.saturating_add(n as u64);
     }
 
-    let mut buf = Vec::with_capacity(length.min((total_size - offset) as usize));
+    let remaining = total_size.saturating_sub(offset);
+    let cap = usize::try_from((length as u64).min(remaining)).unwrap_or(MAX_HEX_CHUNK_LEN);
+    let mut buf = Vec::with_capacity(cap.min(MAX_HEX_CHUNK_LEN));
     entry.take(length as u64).read_to_end(&mut buf)?;
     Ok((buf, total_size))
 }
@@ -650,7 +883,9 @@ pub fn read_media_preview(
     path: &str,
     max_bytes: Option<usize>,
 ) -> Result<MediaPreview, CoreError> {
-    let limit = max_bytes.unwrap_or(DEFAULT_MEDIA_MAX_BYTES);
+    let limit = max_bytes
+        .unwrap_or(DEFAULT_MEDIA_MAX_BYTES)
+        .min(MAX_MEDIA_PREVIEW_BYTES);
     let read_res = read_bytes_limited(path, limit)?;
     let mime_type = infer_mime_type(&read_res.name, &read_res.bytes);
     let data_base64 = BASE64_STANDARD.encode(&read_res.bytes);
@@ -922,18 +1157,21 @@ pub fn query_sqlite_table(
         )
     };
 
+    let capped_limit = limit.min(MAX_SQLITE_QUERY_LIMIT);
+
     if root_page == 0 {
         return Ok(SqliteTablePage {
             table_name: matched_name,
             columns,
             rows: Vec::new(),
             offset,
-            limit,
+            limit: capped_limit,
             total_rows: 0,
         });
     }
 
-    let (mut rows, total_rows) = reader.read_table_page_rows(root_page, offset, limit, rowid_alias_col)?;
+    let (mut rows, total_rows) =
+        reader.read_table_page_rows(root_page, offset, capped_limit, rowid_alias_col)?;
 
     let max_row_width = rows.iter().map(Vec::len).max().unwrap_or(0);
     if columns.is_empty() && max_row_width > 0 {
@@ -952,7 +1190,7 @@ pub fn query_sqlite_table(
         columns,
         rows,
         offset,
-        limit,
+        limit: capped_limit,
         total_rows,
     })
 }
@@ -962,11 +1200,21 @@ impl SqliteReader {
         if path.trim().is_empty() {
             return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
         }
+        if path.contains('\0') {
+            return Err(CoreError::InvalidInput(
+                "Path cannot contain null bytes".to_string(),
+            ));
+        }
         let p = Path::new(path);
         let meta = fs::metadata(p).map_err(|e| map_io_err(e, p))?;
         if meta.is_dir() {
             return Err(CoreError::InvalidInput(format!(
                 "SQLite path is a directory: {path}"
+            )));
+        }
+        if !meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "SQLite path is not a regular file: {path}"
             )));
         }
         let file_len = meta.len();
@@ -977,6 +1225,11 @@ impl SqliteReader {
         }
 
         let mut file = File::open(p).map_err(|e| map_io_err(e, p))?;
+        if !file.metadata().map_err(|e| map_io_err(e, p))?.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "SQLite path is not a regular file: {path}"
+            )));
+        }
         let mut header = [0u8; 100];
         file.read_exact(&mut header).map_err(|e| map_io_err(e, p))?;
 
@@ -1046,7 +1299,7 @@ impl SqliteReader {
     }
 
     fn read_sqlite_master(&mut self) -> Result<Vec<SqliteSchemaEntry>, CoreError> {
-        let (rows, _) = self.read_table_page_rows(1, 0, usize::MAX, None)?;
+        let (rows, _) = self.read_table_page_rows(1, 0, MAX_SQLITE_MASTER_ROWS, None)?;
         let mut entries = Vec::with_capacity(rows.len());
         for row in rows {
             let obj_type = row.first().and_then(|v| v.clone()).unwrap_or_default();
@@ -1247,13 +1500,17 @@ impl SqliteReader {
                         continue;
                     }
 
-                    let p_off = ptr_start + i * 2;
-                    if p_off + 2 > self.usable_size {
+                    let p_off = ptr_start.checked_add(i.saturating_mul(2)).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Leaf cell pointer overflow on page {page_num}"
+                        ))
+                    })?;
+                    if p_off.checked_add(2).is_none_or(|end| end > self.usable_size) {
                         return Err(CoreError::InvalidInput(format!(
                             "Leaf cell pointer out of bounds on page {page_num}"
                         )));
                     }
-                    let cell_off = u16::from_be_bytes([page[p_off], page[p_off + 1]]) as usize;
+                    let cell_off = usize::from(u16::from_be_bytes([page[p_off], page[p_off + 1]]));
                     if cell_off >= self.usable_size {
                         return Err(CoreError::InvalidInput(format!(
                             "Leaf cell offset out of bounds on page {page_num}"
@@ -1261,10 +1518,19 @@ impl SqliteReader {
                     }
 
                     let (payload_len, n1) = read_varint_u64(&page[cell_off..self.usable_size])?;
-                    let (rowid, n2) = read_varint_i64(&page[cell_off + n1..self.usable_size])?;
-                    let payload_start = cell_off + n1 + n2;
-                    let payload =
-                        self.extract_payload(&page, payload_start, payload_len as usize, true)?;
+                    let rowid_off = cell_off.checked_add(n1).ok_or_else(|| {
+                        CoreError::InvalidInput(format!("Leaf cell offset overflow on page {page_num}"))
+                    })?;
+                    if rowid_off > self.usable_size {
+                        return Err(CoreError::InvalidInput(format!(
+                            "Leaf cell rowid out of bounds on page {page_num}"
+                        )));
+                    }
+                    let (rowid, n2) = read_varint_i64(&page[rowid_off..self.usable_size])?;
+                    let payload_start = rowid_off.checked_add(n2).ok_or_else(|| {
+                        CoreError::InvalidInput(format!("Leaf cell payload overflow on page {page_num}"))
+                    })?;
+                    let payload = self.extract_payload(&page, payload_start, payload_len, true)?;
                     let mut values = decode_sqlite_record(&payload, self.text_encoding)?;
                     if let Some(alias_idx) = rowid_alias_col {
                         if values.len() <= alias_idx {
@@ -1293,14 +1559,21 @@ impl SqliteReader {
                 ]);
                 let ptr_start = hdr_off + 12;
                 for i in 0..cell_count {
-                    let p_off = ptr_start + i * 2;
-                    if p_off + 2 > self.usable_size {
+                    let p_off = ptr_start.checked_add(i.saturating_mul(2)).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Interior cell pointer overflow on page {page_num}"
+                        ))
+                    })?;
+                    if p_off.checked_add(2).is_none_or(|end| end > self.usable_size) {
                         return Err(CoreError::InvalidInput(format!(
                             "Interior cell pointer out of bounds on page {page_num}"
                         )));
                     }
-                    let cell_off = u16::from_be_bytes([page[p_off], page[p_off + 1]]) as usize;
-                    if cell_off + 4 > self.usable_size {
+                    let cell_off = usize::from(u16::from_be_bytes([page[p_off], page[p_off + 1]]));
+                    if cell_off
+                        .checked_add(4)
+                        .is_none_or(|end| end > self.usable_size)
+                    {
                         return Err(CoreError::InvalidInput(format!(
                             "Interior cell out of bounds on page {page_num}"
                         )));
@@ -1342,16 +1615,29 @@ impl SqliteReader {
                     if row_idx < offset || row_idx >= end_index {
                         continue;
                     }
-                    let p_off = ptr_start + i * 2;
-                    if p_off + 2 > self.usable_size {
+                    let p_off = ptr_start.checked_add(i.saturating_mul(2)).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Index leaf cell pointer overflow on page {page_num}"
+                        ))
+                    })?;
+                    if p_off.checked_add(2).is_none_or(|end| end > self.usable_size) {
                         return Err(CoreError::InvalidInput(format!(
                             "Index leaf cell pointer out of bounds on page {page_num}"
                         )));
                     }
-                    let cell_off = u16::from_be_bytes([page[p_off], page[p_off + 1]]) as usize;
+                    let cell_off = usize::from(u16::from_be_bytes([page[p_off], page[p_off + 1]]));
+                    if cell_off >= self.usable_size {
+                        return Err(CoreError::InvalidInput(format!(
+                            "Index leaf cell offset out of bounds on page {page_num}"
+                        )));
+                    }
                     let (payload_len, n1) = read_varint_u64(&page[cell_off..self.usable_size])?;
-                    let payload =
-                        self.extract_payload(&page, cell_off + n1, payload_len as usize, false)?;
+                    let payload_start = cell_off.checked_add(n1).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Index leaf cell offset overflow on page {page_num}"
+                        ))
+                    })?;
+                    let payload = self.extract_payload(&page, payload_start, payload_len, false)?;
                     let values = decode_sqlite_record(&payload, self.text_encoding)?;
                     out_rows.push(values);
                 }
@@ -1372,14 +1658,23 @@ impl SqliteReader {
                 ]);
                 let ptr_start = hdr_off + 12;
                 for i in 0..cell_count {
-                    let p_off = ptr_start + i * 2;
-                    if p_off + 2 > self.usable_size {
+                    let p_off = ptr_start.checked_add(i.saturating_mul(2)).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Index interior cell pointer overflow on page {page_num}"
+                        ))
+                    })?;
+                    if p_off.checked_add(2).is_none_or(|end| end > self.usable_size) {
                         return Err(CoreError::InvalidInput(format!(
                             "Index interior cell pointer out of bounds on page {page_num}"
                         )));
                     }
-                    let cell_off = u16::from_be_bytes([page[p_off], page[p_off + 1]]) as usize;
-                    if cell_off + 4 > self.usable_size {
+                    let cell_off = usize::from(u16::from_be_bytes([page[p_off], page[p_off + 1]]));
+                    let payload_len_off = cell_off.checked_add(4).ok_or_else(|| {
+                        CoreError::InvalidInput(format!(
+                            "Index interior cell offset overflow on page {page_num}"
+                        ))
+                    })?;
+                    if payload_len_off > self.usable_size {
                         return Err(CoreError::InvalidInput(format!(
                             "Index interior cell out of bounds on page {page_num}"
                         )));
@@ -1405,13 +1700,14 @@ impl SqliteReader {
                     *seen_rows += 1;
                     if row_idx >= offset && row_idx < end_index {
                         let (payload_len, n1) =
-                            read_varint_u64(&page[cell_off + 4..self.usable_size])?;
-                        let payload = self.extract_payload(
-                            &page,
-                            cell_off + 4 + n1,
-                            payload_len as usize,
-                            false,
-                        )?;
+                            read_varint_u64(&page[payload_len_off..self.usable_size])?;
+                        let payload_start = payload_len_off.checked_add(n1).ok_or_else(|| {
+                            CoreError::InvalidInput(format!(
+                                "Index interior payload offset overflow on page {page_num}"
+                            ))
+                        })?;
+                        let payload =
+                            self.extract_payload(&page, payload_start, payload_len, false)?;
                         let values = decode_sqlite_record(&payload, self.text_encoding)?;
                         out_rows.push(values);
                     }
@@ -1437,9 +1733,18 @@ impl SqliteReader {
         &mut self,
         page: &[u8],
         payload_start: usize,
-        payload_len: usize,
+        payload_len_u64: u64,
         is_table_leaf: bool,
     ) -> Result<Vec<u8>, CoreError> {
+        if payload_len_u64 > self.file_len || payload_len_u64 > MAX_SQLITE_PAYLOAD_BYTES as u64 {
+            return Err(CoreError::InvalidInput(format!(
+                "SQLite record payload length {payload_len_u64} exceeds safety or database bounds (file_len {}, max {MAX_SQLITE_PAYLOAD_BYTES})",
+                self.file_len
+            )));
+        }
+        let payload_len = usize::try_from(payload_len_u64)
+            .map_err(|_| CoreError::InvalidInput("SQLite payload length exceeds usize".to_string()))?;
+
         let u = self.usable_size;
         let max_local = if is_table_leaf {
             u - 35
@@ -1465,13 +1770,16 @@ impl SqliteReader {
         let overflow_ptr_off = payload_start.checked_add(local_len).ok_or_else(|| {
             CoreError::InvalidInput("SQLite overflow offset overflow".to_string())
         })?;
-        if overflow_ptr_off + 4 > self.usable_size {
+        if overflow_ptr_off
+            .checked_add(4)
+            .is_none_or(|end| end > self.usable_size)
+        {
             return Err(CoreError::InvalidInput(
                 "SQLite overflow pointer exceeds page bounds".to_string(),
             ));
         }
 
-        let mut payload = Vec::with_capacity(payload_len);
+        let mut payload = Vec::with_capacity(payload_len.min(MAX_SQLITE_PREALLOC_BYTES));
         payload.extend_from_slice(&page[payload_start..overflow_ptr_off]);
 
         let mut next_page = u32::from_be_bytes([
@@ -1536,7 +1844,9 @@ fn decode_sqlite_record(
         return Ok(Vec::new());
     }
     let (header_size_u64, mut hdr_pos) = read_varint_u64(payload)?;
-    let header_size = header_size_u64 as usize;
+    let header_size = usize::try_from(header_size_u64).map_err(|_| {
+        CoreError::InvalidInput("SQLite record header size exceeds usize".to_string())
+    })?;
     if header_size < hdr_pos || header_size > payload.len() {
         return Err(CoreError::InvalidInput(format!(
             "Invalid SQLite record header size {header_size} for payload of {} bytes",
@@ -1548,7 +1858,9 @@ fn decode_sqlite_record(
     while hdr_pos < header_size {
         let (st, n) = read_varint_u64(&payload[hdr_pos..header_size])?;
         serial_types.push(st);
-        hdr_pos += n;
+        hdr_pos = hdr_pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("SQLite record header overflow".to_string()))?;
     }
 
     let mut body_pos = header_size;
@@ -1597,12 +1909,16 @@ fn decode_sqlite_record(
             9 => values.push(Some("1".to_string())),
             10 | 11 => values.push(None),
             n if n >= 12 && n % 2 == 0 => {
-                let len = ((n - 12) / 2) as usize;
+                let len = usize::try_from((n - 12) / 2).map_err(|_| {
+                    CoreError::InvalidInput("SQLite blob field length exceeds usize".to_string())
+                })?;
                 let b = take_record_bytes(payload, &mut body_pos, len)?;
                 values.push(Some(format_blob_hex_summary(b)));
             }
             n => {
-                let len = ((n - 13) / 2) as usize;
+                let len = usize::try_from((n - 13) / 2).map_err(|_| {
+                    CoreError::InvalidInput("SQLite text field length exceeds usize".to_string())
+                })?;
                 let b = take_record_bytes(payload, &mut body_pos, len)?;
                 let text = match text_encoding {
                     SqliteTextEncoding::Utf8 => String::from_utf8_lossy(b).into_owned(),
@@ -2021,9 +2337,20 @@ fn read_bytes_limited(path: &str, max_bytes: usize) -> Result<ReadBytesResult, C
     if path.trim().is_empty() {
         return Err(CoreError::InvalidInput("Path must not be empty".to_string()));
     }
+    if path.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
 
     if let Some((archive_path, entry_name)) = split_archive_path(path) {
         let p = Path::new(archive_path);
+        let meta = fs::metadata(p).map_err(|e| map_io_err(e, p))?;
+        if !meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Archive path is not a regular file: {archive_path}"
+            )));
+        }
         let file = File::open(p).map_err(|e| map_io_err(e, p))?;
         let mut archive = ZipArchive::new(file)
             .map_err(|e| CoreError::Archive(format!("{archive_path}: {e}")))?;
@@ -2035,7 +2362,7 @@ fn read_bytes_limited(path: &str, max_bytes: usize) -> Result<ReadBytesResult, C
             .unwrap_or(entry_name)
             .to_string();
 
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
         let read_cap = (max_bytes as u64).saturating_add(1);
         entry
             .take(read_cap)
@@ -2062,6 +2389,11 @@ fn read_bytes_limited(path: &str, max_bytes: usize) -> Result<ReadBytesResult, C
             "Path is a directory: {path}"
         )));
     }
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Path is not a regular file: {path}"
+        )));
+    }
     let total_size = meta.len();
     let name = p
         .file_name()
@@ -2069,7 +2401,12 @@ fn read_bytes_limited(path: &str, max_bytes: usize) -> Result<ReadBytesResult, C
         .unwrap_or_else(|| path.to_string());
 
     let file = File::open(p).map_err(|e| map_io_err(e, p))?;
-    let mut buf = Vec::new();
+    if !file.metadata().map_err(|e| map_io_err(e, p))?.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Path is not a regular file: {path}"
+        )));
+    }
+    let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
     let read_cap = (max_bytes as u64).saturating_add(1);
     file.take(read_cap)
         .read_to_end(&mut buf)

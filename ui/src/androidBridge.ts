@@ -73,6 +73,18 @@ declare global {
 }
 
 const HEX_COLOR_RE = /^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+const STRICT_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+const VIRTUAL_SCHEME_RE = /^(net|zip|apk):\/\//i;
+
+function isValidLocalNativePath(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  if (value.includes("\0")) return false;
+  if (value.includes("!/")) return false;
+  if (VIRTUAL_SCHEME_RE.test(trimmed)) return false;
+  return true;
+}
 
 function getBridge(): RawAndroidBridge | null {
   if (typeof window === "undefined") return null;
@@ -136,6 +148,14 @@ export function setSystemBarStyle(
   navBgHex: string,
   isLight: boolean,
 ): void {
+  if (
+    typeof topBgHex !== "string" ||
+    typeof navBgHex !== "string" ||
+    !STRICT_HEX_COLOR_RE.test(topBgHex) ||
+    !STRICT_HEX_COLOR_RE.test(navBgHex)
+  ) {
+    return;
+  }
   const bridge = getBridge();
   if (!bridge || typeof bridge.setSystemBarStyle !== "function") return;
   try {
@@ -149,6 +169,12 @@ export function installApkNative(
   apkPath: string,
   useShizuku = false,
 ): NativeInstallResult {
+  if (!isValidLocalNativePath(apkPath)) {
+    return {
+      ok: false,
+      error: "Недопустимый локальный путь к APK (виртуальные и пустые пути запрещены)",
+    };
+  }
   const bridge = getBridge();
   if (!bridge || typeof bridge.installApk !== "function") {
     return { ok: false, error: "Android bridge is unavailable" };
@@ -178,13 +204,25 @@ export function openWithSystem(
   filePath: string,
   mimeType = "*/*",
 ): NativeActionResult {
+  if (!isValidLocalNativePath(filePath)) {
+    return {
+      ok: false,
+      error: "Недопустимый локальный путь к файлу (виртуальные и пустые пути запрещены)",
+    };
+  }
+  const safeMime =
+    typeof mimeType === "string" &&
+    mimeType.trim().length > 0 &&
+    !/[\0\r\n]/.test(mimeType)
+      ? mimeType.trim()
+      : "*/*";
   const bridge = getBridge();
   if (!bridge || typeof bridge.openWithSystem !== "function") {
     return { ok: false, error: "Android bridge is unavailable" };
   }
   try {
     const parsed = parseJsonSafe<Record<string, unknown>>(
-      bridge.openWithSystem(filePath, mimeType),
+      bridge.openWithSystem(filePath, safeMime),
     );
     if (!parsed) {
       return { ok: false, error: "Invalid response from Android bridge" };
@@ -202,6 +240,16 @@ export function openWithSystem(
 }
 
 export function shareFilesNative(paths: string[]): NativeActionResult {
+  if (
+    !Array.isArray(paths) ||
+    paths.length === 0 ||
+    paths.some((p) => !isValidLocalNativePath(p))
+  ) {
+    return {
+      ok: false,
+      error: "Недопустимые локальные пути для отправки (виртуальные и пустые пути запрещены)",
+    };
+  }
   const bridge = getBridge();
   if (!bridge || typeof bridge.shareFiles !== "function") {
     return { ok: false, error: "Android bridge is unavailable" };
@@ -306,6 +354,9 @@ export function requestShizukuPermission(): boolean {
 }
 
 export function execShizukuCommand(command: string): ShizukuExecResult | null {
+  if (typeof command !== "string" || command.length === 0 || command.includes("\0")) {
+    return null;
+  }
   const bridge = getBridge();
   if (!bridge || typeof bridge.execShizukuCommand !== "function") {
     return null;

@@ -65,6 +65,7 @@ export function ToolsModalHost(props: ToolsModalHostProps) {
       return (
         <NetworkModal
           activePane={activeTool.activePane}
+          defaultLocalDir={activeTool.activePanePath}
           onClose={onClose}
           onOpenVirtualPath={onOpenVirtualPath}
           onRefreshPanes={onRefreshPanes}

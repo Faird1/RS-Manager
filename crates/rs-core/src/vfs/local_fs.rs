@@ -3,19 +3,22 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, Metadata, OpenOptions};
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::error::{map_io_err, CoreError};
 use crate::models::{BookmarkPath, DirListing, FileEntry, OpStats, SortBy, TextDocument};
+use crate::security;
 use crate::vfs::backend::FsBackend;
 
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TEXT_READ_BYTES: usize = 16 * 1024 * 1024;
 const BINARY_INSPECT_BYTES: usize = 8 * 1024;
 const HEX_PREVIEW_BYTES: usize = 256;
 const ANDROID_STORAGE_PATH: &str = "/storage/emulated/0";
-const REPO_PATH: &str = "/home/antigravity/Faird1/lool";
+const TEMP_WRITE_ATTEMPTS: usize = 16;
+const MAX_WALK_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFs;
@@ -46,15 +49,9 @@ pub fn default_bookmarks() -> Vec<BookmarkPath> {
         }
     }
 
-    let repo_path = Path::new(REPO_PATH);
-    if repo_path.is_dir() {
-        push_if_new("RS Manager", repo_path.to_path_buf());
-    }
-
     if let Some(app_dir) = env_app_data_dir() {
-        let p = PathBuf::from(app_dir);
-        if p.is_dir() {
-            push_if_new("Песочница", p);
+        if app_dir.is_dir() {
+            push_if_new("Песочница", app_dir);
         }
     }
 
@@ -133,7 +130,7 @@ impl FsBackend for LocalFs {
 
         let mut stats = OpStats::default();
         for (src_path, dest_path) in planned {
-            copy_single_entry(&src_path, &dest_path, overwrite, &mut stats)?;
+            copy_single_entry(&src_path, &dest_path, overwrite, 0, &mut stats)?;
         }
 
         Ok(stats)
@@ -154,8 +151,8 @@ impl FsBackend for LocalFs {
         let mut stats = OpStats::default();
         for (src_path, dest_path) in planned {
             let mut item_stats = OpStats::default();
-            collect_stats_recursive(&src_path, &mut item_stats)?;
-            move_single_entry(&src_path, &dest_path, overwrite)?;
+            collect_stats_recursive(&src_path, 0, &mut item_stats)?;
+            move_single_entry(&src_path, &dest_path, overwrite, 0)?;
             stats.processed_files += item_stats.processed_files;
             stats.processed_dirs += item_stats.processed_dirs;
             stats.total_bytes += item_stats.total_bytes;
@@ -187,7 +184,7 @@ impl FsBackend for LocalFs {
         let mut stats = OpStats::default();
         for p in normalized {
             match fs::symlink_metadata(&p) {
-                Ok(_) => delete_single_entry(&p, &mut stats)?,
+                Ok(_) => delete_single_entry(&p, 0, &mut stats)?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(map_io_err(e, &p)),
             }
@@ -263,6 +260,11 @@ impl FsBackend for LocalFs {
         if path.is_empty() {
             return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
         }
+        if path.contains('\0') {
+            return Err(CoreError::InvalidInput(
+                "Path cannot contain null bytes".to_string(),
+            ));
+        }
 
         let file_path = normalize_existing_entry_path(Path::new(path))?;
         let meta = fs::metadata(&file_path).map_err(|e| map_io_err(e, &file_path))?;
@@ -272,11 +274,26 @@ impl FsBackend for LocalFs {
                 file_path.display()
             )));
         }
+        if !meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Cannot read non-regular file as text file: {}",
+                file_path.display()
+            )));
+        }
 
-        let limit = max_bytes.unwrap_or(DEFAULT_MAX_TEXT_BYTES);
+        let limit = max_bytes
+            .unwrap_or(DEFAULT_MAX_TEXT_BYTES)
+            .min(MAX_TEXT_READ_BYTES);
         let inspect_cap = limit.max(BINARY_INSPECT_BYTES).saturating_add(4);
 
         let mut file = fs::File::open(&file_path).map_err(|e| map_io_err(e, &file_path))?;
+        let open_meta = file.metadata().map_err(|e| map_io_err(e, &file_path))?;
+        if !open_meta.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Cannot read non-regular file as text file: {}",
+                file_path.display()
+            )));
+        }
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
         let mut eof_reached = false;
@@ -360,20 +377,130 @@ impl FsBackend for LocalFs {
         if path.is_empty() {
             return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
         }
-
-        let file_path = normalize_existing_entry_path(Path::new(path))?;
-        if let Ok(meta) = fs::metadata(&file_path) {
-            if meta.is_dir() {
-                return Err(CoreError::InvalidInput(format!(
-                    "Target path is a directory: {}",
-                    file_path.display()
-                )));
-            }
+        if path.contains('\0') {
+            return Err(CoreError::InvalidInput(
+                "Path cannot contain null bytes".to_string(),
+            ));
         }
 
-        fs::write(&file_path, content.as_bytes()).map_err(|e| map_io_err(e, &file_path))?;
+        let file_path = normalize_existing_entry_path(Path::new(path))?;
+        write_file_atomic_no_symlink(&file_path, content.as_bytes())?;
         entry_from_path(&file_path)
     }
+}
+
+struct AtomicTempGuard {
+    path: Option<PathBuf>,
+}
+
+impl AtomicTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for AtomicTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn check_regular_write_target(path: &Path) -> Result<Option<fs::Permissions>, CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(lmeta) => {
+            if lmeta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to write through symbolic link: {}",
+                    path.display()
+                )));
+            }
+            if lmeta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target path is a directory: {}",
+                    path.display()
+                )));
+            }
+            if !lmeta.is_file() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target path is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(Some(lmeta.permissions()))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(map_io_err(e, path)),
+    }
+}
+
+fn write_file_atomic_no_symlink(file_path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let existing_perms = check_regular_write_target(file_path)?;
+    let parent = file_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!(
+                "Target path has invalid file name: {}",
+                file_path.display()
+            ))
+        })?;
+
+    let mut created: Option<(fs::File, PathBuf)> = None;
+    for _ in 0..TEMP_WRITE_ATTEMPTS {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".{file_name}.rs_tmp_{token}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(e, &candidate)),
+        }
+    }
+
+    let (mut tmp_file, tmp_path) = created.ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary file",
+        ))
+    })?;
+    let mut guard = AtomicTempGuard::new(tmp_path.clone());
+
+    tmp_file
+        .write_all(bytes)
+        .map_err(|e| map_io_err(e, &tmp_path))?;
+    tmp_file.flush().map_err(|e| map_io_err(e, &tmp_path))?;
+    if let Some(perms) = existing_perms {
+        let _ = tmp_file.set_permissions(perms);
+    }
+    drop(tmp_file);
+
+    check_regular_write_target(file_path)?;
+    #[cfg(windows)]
+    {
+        if fs::symlink_metadata(file_path).is_ok() {
+            fs::remove_file(file_path).map_err(|e| map_io_err(e, file_path))?;
+        }
+    }
+    fs::rename(&tmp_path, file_path).map_err(|e| map_io_err(e, file_path))?;
+    guard.disarm();
+    Ok(())
 }
 
 fn env_home_dir() -> Option<PathBuf> {
@@ -387,10 +514,11 @@ fn env_home_dir() -> Option<PathBuf> {
         })
 }
 
-fn env_app_data_dir() -> Option<OsString> {
+fn env_app_data_dir() -> Option<PathBuf> {
     std::env::var_os("RS_MANAGER_DATA_DIR")
         .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("LOOL_APP_DATA_DIR").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .or_else(security::get_app_data_dir)
 }
 
 fn resolve_default_dir() -> Result<PathBuf, CoreError> {
@@ -406,9 +534,8 @@ fn resolve_default_dir() -> Result<PathBuf, CoreError> {
     }
 
     if let Some(app_dir) = env_app_data_dir() {
-        let p = PathBuf::from(app_dir);
-        if p.is_dir() && fs::read_dir(&p).is_ok() {
-            return normalize_lexical(&p);
+        if app_dir.is_dir() && fs::read_dir(&app_dir).is_ok() {
+            return normalize_lexical(&app_dir);
         }
     }
 
@@ -511,9 +638,9 @@ fn validate_entry_name(name: &str) -> Result<(), CoreError> {
             "Invalid entry name: {name}"
         )));
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if name.contains('/') || name.contains('\\') || security::contains_control_chars(name) {
         return Err(CoreError::InvalidInput(format!(
-            "Entry name cannot contain path separators or null bytes: {name}"
+            "Entry name cannot contain path separators or control characters: {name}"
         )));
     }
     Ok(())
@@ -590,8 +717,15 @@ fn copy_single_entry(
     src: &Path,
     dest: &Path,
     overwrite: bool,
+    depth: usize,
     stats: &mut OpStats,
 ) -> Result<(), CoreError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(CoreError::InvalidInput(format!(
+            "Directory recursion exceeds maximum depth ({MAX_WALK_DEPTH}): {}",
+            src.display()
+        )));
+    }
     let src_lmeta = fs::symlink_metadata(src).map_err(|e| map_io_err(e, src))?;
 
     if src_lmeta.file_type().is_symlink() {
@@ -629,12 +763,19 @@ fn copy_single_entry(
             let entry = item.map_err(|e| map_io_err(e, src))?;
             let child_src = src.join(entry.file_name());
             let child_dest = dest.join(entry.file_name());
-            copy_single_entry(&child_src, &child_dest, overwrite, stats)?;
+            copy_single_entry(&child_src, &child_dest, overwrite, depth + 1, stats)?;
         }
 
         // Apply directory permissions after copying children so read-only source dirs can be populated.
         let _ = fs::set_permissions(dest, src_lmeta.permissions());
         return Ok(());
+    }
+
+    if !src_lmeta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Cannot copy non-regular special file: {}",
+            src.display()
+        )));
     }
 
     if let Ok(dest_lmeta) = fs::symlink_metadata(dest) {
@@ -656,7 +797,18 @@ fn copy_single_entry(
     Ok(())
 }
 
-fn move_single_entry(src: &Path, dest: &Path, overwrite: bool) -> Result<(), CoreError> {
+fn move_single_entry(
+    src: &Path,
+    dest: &Path,
+    overwrite: bool,
+    depth: usize,
+) -> Result<(), CoreError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(CoreError::InvalidInput(format!(
+            "Directory recursion exceeds maximum depth ({MAX_WALK_DEPTH}): {}",
+            src.display()
+        )));
+    }
     let src_lmeta = fs::symlink_metadata(src).map_err(|e| map_io_err(e, src))?;
 
     if let Ok(dest_lmeta) = fs::symlink_metadata(dest) {
@@ -671,7 +823,7 @@ fn move_single_entry(src: &Path, dest: &Path, overwrite: bool) -> Result<(), Cor
                 let entry = item.map_err(|e| map_io_err(e, src))?;
                 let child_src = src.join(entry.file_name());
                 let child_dest = dest.join(entry.file_name());
-                move_single_entry(&child_src, &child_dest, overwrite)?;
+                move_single_entry(&child_src, &child_dest, overwrite, depth + 1)?;
             }
             fs::remove_dir(src).map_err(|e| map_io_err(e, src))?;
             return Ok(());
@@ -688,9 +840,9 @@ fn move_single_entry(src: &Path, dest: &Path, overwrite: bool) -> Result<(), Cor
 
 fn move_via_copy_and_delete(src: &Path, dest: &Path, overwrite: bool) -> Result<(), CoreError> {
     let mut copy_stats = OpStats::default();
-    copy_single_entry(src, dest, overwrite, &mut copy_stats)?;
+    copy_single_entry(src, dest, overwrite, 0, &mut copy_stats)?;
     let mut del_stats = OpStats::default();
-    delete_single_entry(src, &mut del_stats)?;
+    delete_single_entry(src, 0, &mut del_stats)?;
     Ok(())
 }
 
@@ -721,7 +873,13 @@ fn remove_existing_target(dest: &Path) -> Result<(), CoreError> {
     }
 }
 
-fn delete_single_entry(path: &Path, stats: &mut OpStats) -> Result<(), CoreError> {
+fn delete_single_entry(path: &Path, depth: usize, stats: &mut OpStats) -> Result<(), CoreError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(CoreError::InvalidInput(format!(
+            "Directory recursion exceeds maximum depth ({MAX_WALK_DEPTH}): {}",
+            path.display()
+        )));
+    }
     let lmeta = fs::symlink_metadata(path).map_err(|e| map_io_err(e, path))?;
 
     if lmeta.file_type().is_symlink() {
@@ -735,7 +893,7 @@ fn delete_single_entry(path: &Path, stats: &mut OpStats) -> Result<(), CoreError
         for item in read_dir {
             let entry = item.map_err(|e| map_io_err(e, path))?;
             let child = path.join(entry.file_name());
-            delete_single_entry(&child, stats)?;
+            delete_single_entry(&child, depth + 1, stats)?;
         }
         fs::remove_dir(path).map_err(|e| map_io_err(e, path))?;
         stats.processed_dirs += 1;
@@ -750,10 +908,13 @@ fn delete_single_entry(path: &Path, stats: &mut OpStats) -> Result<(), CoreError
 
 fn delete_dir_recursive_raw(path: &Path) -> Result<(), CoreError> {
     let mut ignored = OpStats::default();
-    delete_single_entry(path, &mut ignored)
+    delete_single_entry(path, 0, &mut ignored)
 }
 
-fn collect_stats_recursive(path: &Path, stats: &mut OpStats) -> Result<(), CoreError> {
+fn collect_stats_recursive(path: &Path, depth: usize, stats: &mut OpStats) -> Result<(), CoreError> {
+    if depth > MAX_WALK_DEPTH {
+        return Ok(());
+    }
     let lmeta = fs::symlink_metadata(path).map_err(|e| map_io_err(e, path))?;
     if lmeta.file_type().is_symlink() {
         stats.processed_files += 1;
@@ -764,7 +925,7 @@ fn collect_stats_recursive(path: &Path, stats: &mut OpStats) -> Result<(), CoreE
         let read_dir = fs::read_dir(path).map_err(|e| map_io_err(e, path))?;
         for item in read_dir {
             let entry = item.map_err(|e| map_io_err(e, path))?;
-            collect_stats_recursive(&path.join(entry.file_name()), stats)?;
+            collect_stats_recursive(&path.join(entry.file_name()), depth + 1, stats)?;
         }
         return Ok(());
     }

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 use sha1::{Digest, Sha1};
@@ -11,6 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::CoreError;
 use crate::models::{DexClassSummary, DexStringHit, OpStats};
+use crate::security;
 
 const DEX_HEADER_SIZE: usize = 112;
 const ENDIAN_CONSTANT: u32 = 0x1234_5678;
@@ -18,6 +19,11 @@ const REVERSE_ENDIAN_CONSTANT: u32 = 0x7856_3412;
 const NO_INDEX: u32 = 0xFFFF_FFFF;
 const MAX_STRING_HITS: usize = 1000;
 const ADLER32_MOD: u32 = 65_521;
+const MAX_DEX_FILE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_APK_CONTAINER_BYTES: usize = 512 * 1024 * 1024;
+const MAX_APK_ZIP_ENTRIES: usize = 100_000;
+const MAX_PREALLOC_ITEMS: usize = 4096;
+const TEMP_WRITE_ATTEMPTS: usize = 16;
 
 /// Parsed 112-byte DEX header (`dex\n035\0` .. `dex\n041\0`).
 #[derive(Debug, Clone)]
@@ -162,6 +168,49 @@ impl<'a> DexFile<'a> {
             data_off: read_u32(data, 108)?,
         };
 
+        validate_dex_section(
+            data.len(),
+            header.string_ids_size,
+            header.string_ids_off,
+            4,
+            "string_ids",
+        )?;
+        validate_dex_section(
+            data.len(),
+            header.type_ids_size,
+            header.type_ids_off,
+            4,
+            "type_ids",
+        )?;
+        validate_dex_section(
+            data.len(),
+            header.proto_ids_size,
+            header.proto_ids_off,
+            12,
+            "proto_ids",
+        )?;
+        validate_dex_section(
+            data.len(),
+            header.field_ids_size,
+            header.field_ids_off,
+            8,
+            "field_ids",
+        )?;
+        validate_dex_section(
+            data.len(),
+            header.method_ids_size,
+            header.method_ids_off,
+            8,
+            "method_ids",
+        )?;
+        validate_dex_section(
+            data.len(),
+            header.class_defs_size,
+            header.class_defs_off,
+            32,
+            "class_defs",
+        )?;
+
         Ok(Self { data, header })
     }
 
@@ -172,17 +221,26 @@ impl<'a> DexFile<'a> {
                 self.header.string_ids_size
             )));
         }
-        let table_off = self.header.string_ids_off as usize;
-        let off = table_off
-            .checked_add((idx as usize) * 4)
+        let table_off = usize::try_from(self.header.string_ids_off)
+            .map_err(|_| CoreError::InvalidInput("string_ids_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(idx)
+            .map_err(|_| CoreError::InvalidInput("string_idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(4)
             .ok_or_else(|| CoreError::InvalidInput("string_ids offset overflow".to_string()))?;
-        Ok(read_u32(self.data, off)? as usize)
+        let off = table_off
+            .checked_add(delta)
+            .ok_or_else(|| CoreError::InvalidInput("string_ids offset overflow".to_string()))?;
+        usize::try_from(read_u32(self.data, off)?)
+            .map_err(|_| CoreError::InvalidInput("string_data_off exceeds usize".to_string()))
     }
 
     fn get_string(&self, idx: u32) -> Result<String, CoreError> {
         let data_off = self.string_data_offset(idx)?;
         let (_utf16_len, consumed) = read_uleb128(self.data, data_off)?;
-        let str_start = data_off + consumed;
+        let str_start = data_off
+            .checked_add(consumed)
+            .ok_or_else(|| CoreError::InvalidInput("string_data offset overflow".to_string()))?;
         if str_start > self.data.len() {
             return Err(CoreError::InvalidInput(format!(
                 "string_data_off 0x{data_off:x} exceeds DEX size"
@@ -198,8 +256,15 @@ impl<'a> DexFile<'a> {
                 self.header.type_ids_size
             )));
         }
-        let off = (self.header.type_ids_off as usize)
-            .checked_add((type_idx as usize) * 4)
+        let table_off = usize::try_from(self.header.type_ids_off)
+            .map_err(|_| CoreError::InvalidInput("type_ids_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(type_idx)
+            .map_err(|_| CoreError::InvalidInput("type_idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(4)
+            .ok_or_else(|| CoreError::InvalidInput("type_ids offset overflow".to_string()))?;
+        let off = table_off
+            .checked_add(delta)
             .ok_or_else(|| CoreError::InvalidInput("type_ids offset overflow".to_string()))?;
         let descriptor_idx = read_u32(self.data, off)?;
         self.get_string(descriptor_idx)
@@ -209,11 +274,29 @@ impl<'a> DexFile<'a> {
         if list_off == 0 {
             return Ok(Vec::new());
         }
-        let base = list_off as usize;
-        let count = read_u32(self.data, base)? as usize;
-        let mut out = Vec::with_capacity(count);
+        let base = usize::try_from(list_off)
+            .map_err(|_| CoreError::InvalidInput("type_list offset exceeds usize".to_string()))?;
+        let count = usize::try_from(read_u32(self.data, base)?)
+            .map_err(|_| CoreError::InvalidInput("type_list size exceeds usize".to_string()))?;
+        let items_start = base
+            .checked_add(4)
+            .ok_or_else(|| CoreError::InvalidInput("type_list offset overflow".to_string()))?;
+        let items_bytes = count
+            .checked_mul(2)
+            .ok_or_else(|| CoreError::InvalidInput("type_list size overflow".to_string()))?;
+        let items_end = items_start
+            .checked_add(items_bytes)
+            .ok_or_else(|| CoreError::InvalidInput("type_list range overflow".to_string()))?;
+        if items_end > self.data.len() {
+            return Err(CoreError::InvalidInput(format!(
+                "type_list at 0x{list_off:x} exceeds DEX size ({items_end} > {})",
+                self.data.len()
+            )));
+        }
+        let mut out = Vec::with_capacity(count.min(MAX_PREALLOC_ITEMS));
         for i in 0..count {
-            let type_idx = u32::from(read_u16(self.data, base + 4 + i * 2)?);
+            let item_off = items_start + i * 2;
+            let type_idx = u32::from(read_u16(self.data, item_off)?);
             out.push(self.get_type_descriptor(type_idx)?);
         }
         Ok(out)
@@ -226,11 +309,24 @@ impl<'a> DexFile<'a> {
                 self.header.proto_ids_size
             )));
         }
-        let off = (self.header.proto_ids_off as usize)
-            .checked_add((proto_idx as usize) * 12)
+        let table_off = usize::try_from(self.header.proto_ids_off)
+            .map_err(|_| CoreError::InvalidInput("proto_ids_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(proto_idx)
+            .map_err(|_| CoreError::InvalidInput("proto_idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(12)
             .ok_or_else(|| CoreError::InvalidInput("proto_ids offset overflow".to_string()))?;
-        let return_type_idx = read_u32(self.data, off + 4)?;
-        let parameters_off = read_u32(self.data, off + 8)?;
+        let off = table_off
+            .checked_add(delta)
+            .ok_or_else(|| CoreError::InvalidInput("proto_ids offset overflow".to_string()))?;
+        let ret_off = off
+            .checked_add(4)
+            .ok_or_else(|| CoreError::InvalidInput("proto_ids offset overflow".to_string()))?;
+        let params_off_pos = off
+            .checked_add(8)
+            .ok_or_else(|| CoreError::InvalidInput("proto_ids offset overflow".to_string()))?;
+        let return_type_idx = read_u32(self.data, ret_off)?;
+        let parameters_off = read_u32(self.data, params_off_pos)?;
 
         let params = self.get_type_list(parameters_off)?;
         let ret = self.get_type_descriptor(return_type_idx)?;
@@ -251,12 +347,27 @@ impl<'a> DexFile<'a> {
                 self.header.field_ids_size
             )));
         }
-        let off = (self.header.field_ids_off as usize)
-            .checked_add((field_idx as usize) * 8)
+        let table_off = usize::try_from(self.header.field_ids_off)
+            .map_err(|_| CoreError::InvalidInput("field_ids_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(field_idx)
+            .map_err(|_| CoreError::InvalidInput("field_idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(8)
+            .ok_or_else(|| CoreError::InvalidInput("field_ids offset overflow".to_string()))?;
+        let off = table_off
+            .checked_add(delta)
             .ok_or_else(|| CoreError::InvalidInput("field_ids offset overflow".to_string()))?;
         let class_idx = u32::from(read_u16(self.data, off)?);
-        let type_idx = u32::from(read_u16(self.data, off + 2)?);
-        let name_idx = read_u32(self.data, off + 4)?;
+        let type_idx = u32::from(read_u16(
+            self.data,
+            off.checked_add(2)
+                .ok_or_else(|| CoreError::InvalidInput("field_ids offset overflow".to_string()))?,
+        )?);
+        let name_idx = read_u32(
+            self.data,
+            off.checked_add(4)
+                .ok_or_else(|| CoreError::InvalidInput("field_ids offset overflow".to_string()))?,
+        )?;
 
         let class_desc = self.get_type_descriptor(class_idx)?;
         let field_type = self.get_type_descriptor(type_idx)?;
@@ -278,12 +389,27 @@ impl<'a> DexFile<'a> {
                 self.header.method_ids_size
             )));
         }
-        let off = (self.header.method_ids_off as usize)
-            .checked_add((method_idx as usize) * 8)
+        let table_off = usize::try_from(self.header.method_ids_off)
+            .map_err(|_| CoreError::InvalidInput("method_ids_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(method_idx)
+            .map_err(|_| CoreError::InvalidInput("method_idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(8)
+            .ok_or_else(|| CoreError::InvalidInput("method_ids offset overflow".to_string()))?;
+        let off = table_off
+            .checked_add(delta)
             .ok_or_else(|| CoreError::InvalidInput("method_ids offset overflow".to_string()))?;
         let class_idx = u32::from(read_u16(self.data, off)?);
-        let proto_idx = u32::from(read_u16(self.data, off + 2)?);
-        let name_idx = read_u32(self.data, off + 4)?;
+        let proto_idx = u32::from(read_u16(
+            self.data,
+            off.checked_add(2)
+                .ok_or_else(|| CoreError::InvalidInput("method_ids offset overflow".to_string()))?,
+        )?);
+        let name_idx = read_u32(
+            self.data,
+            off.checked_add(4)
+                .ok_or_else(|| CoreError::InvalidInput("method_ids offset overflow".to_string()))?,
+        )?;
 
         let class_desc = self.get_type_descriptor(class_idx)?;
         let method_name = self.get_string(name_idx)?;
@@ -305,8 +431,15 @@ impl<'a> DexFile<'a> {
                 self.header.class_defs_size
             )));
         }
-        let off = (self.header.class_defs_off as usize)
-            .checked_add((idx as usize) * 32)
+        let table_off = usize::try_from(self.header.class_defs_off)
+            .map_err(|_| CoreError::InvalidInput("class_defs_off exceeds usize".to_string()))?;
+        let idx_usize = usize::try_from(idx)
+            .map_err(|_| CoreError::InvalidInput("class_def idx exceeds usize".to_string()))?;
+        let delta = idx_usize
+            .checked_mul(32)
+            .ok_or_else(|| CoreError::InvalidInput("class_defs offset overflow".to_string()))?;
+        let off = table_off
+            .checked_add(delta)
             .ok_or_else(|| CoreError::InvalidInput("class_defs offset overflow".to_string()))?;
         Ok(ClassDefItem {
             class_idx: read_u32(self.data, off)?,
@@ -322,14 +455,32 @@ impl<'a> DexFile<'a> {
         if class_data_off == 0 {
             return Ok((0, 0));
         }
-        let mut pos = class_data_off as usize;
+        let mut pos = usize::try_from(class_data_off)
+            .map_err(|_| CoreError::InvalidInput("class_data_off exceeds usize".to_string()))?;
         let (static_fields_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
         let (instance_fields_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
         let (direct_methods_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
-        let (virtual_methods_size, _) = read_uleb128(self.data, pos)?;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
+        let (virtual_methods_size, n) = read_uleb128(self.data, pos)?;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
+
+        validate_class_data_counts(
+            self.data.len().saturating_sub(pos),
+            static_fields_size,
+            instance_fields_size,
+            direct_methods_size,
+            virtual_methods_size,
+        )?;
 
         let field_count = (static_fields_size as usize).saturating_add(instance_fields_size as usize);
         let method_count =
@@ -341,23 +492,53 @@ impl<'a> DexFile<'a> {
         if class_data_off == 0 {
             return Ok(ClassDataItem::default());
         }
-        let mut pos = class_data_off as usize;
+        let mut pos = usize::try_from(class_data_off)
+            .map_err(|_| CoreError::InvalidInput("class_data_off exceeds usize".to_string()))?;
         let (static_fields_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
         let (instance_fields_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
         let (direct_methods_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
         let (virtual_methods_size, n) = read_uleb128(self.data, pos)?;
-        pos += n;
+        pos = pos
+            .checked_add(n)
+            .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
 
-        let mut static_fields = Vec::with_capacity(static_fields_size as usize);
+        validate_class_data_counts(
+            self.data.len().saturating_sub(pos),
+            static_fields_size,
+            instance_fields_size,
+            direct_methods_size,
+            virtual_methods_size,
+        )?;
+
+        let sf_len = usize::try_from(static_fields_size)
+            .map_err(|_| CoreError::InvalidInput("static_fields_size exceeds usize".to_string()))?;
+        let if_len = usize::try_from(instance_fields_size)
+            .map_err(|_| CoreError::InvalidInput("instance_fields_size exceeds usize".to_string()))?;
+        let dm_len = usize::try_from(direct_methods_size)
+            .map_err(|_| CoreError::InvalidInput("direct_methods_size exceeds usize".to_string()))?;
+        let vm_len = usize::try_from(virtual_methods_size)
+            .map_err(|_| CoreError::InvalidInput("virtual_methods_size exceeds usize".to_string()))?;
+
+        let mut static_fields = Vec::with_capacity(sf_len.min(MAX_PREALLOC_ITEMS));
         let mut field_acc = 0u32;
-        for _ in 0..static_fields_size {
+        for _ in 0..sf_len {
             let (diff, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (access_flags, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             field_acc = field_acc.wrapping_add(diff);
             static_fields.push(EncodedField {
                 field_idx: field_acc,
@@ -365,13 +546,17 @@ impl<'a> DexFile<'a> {
             });
         }
 
-        let mut instance_fields = Vec::with_capacity(instance_fields_size as usize);
+        let mut instance_fields = Vec::with_capacity(if_len.min(MAX_PREALLOC_ITEMS));
         field_acc = 0;
-        for _ in 0..instance_fields_size {
+        for _ in 0..if_len {
             let (diff, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (access_flags, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             field_acc = field_acc.wrapping_add(diff);
             instance_fields.push(EncodedField {
                 field_idx: field_acc,
@@ -379,15 +564,21 @@ impl<'a> DexFile<'a> {
             });
         }
 
-        let mut direct_methods = Vec::with_capacity(direct_methods_size as usize);
+        let mut direct_methods = Vec::with_capacity(dm_len.min(MAX_PREALLOC_ITEMS));
         let mut method_acc = 0u32;
-        for _ in 0..direct_methods_size {
+        for _ in 0..dm_len {
             let (diff, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (access_flags, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (code_off, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             method_acc = method_acc.wrapping_add(diff);
             direct_methods.push(EncodedMethod {
                 method_idx: method_acc,
@@ -396,15 +587,21 @@ impl<'a> DexFile<'a> {
             });
         }
 
-        let mut virtual_methods = Vec::with_capacity(virtual_methods_size as usize);
+        let mut virtual_methods = Vec::with_capacity(vm_len.min(MAX_PREALLOC_ITEMS));
         method_acc = 0;
-        for _ in 0..virtual_methods_size {
+        for _ in 0..vm_len {
             let (diff, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (access_flags, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             let (code_off, n) = read_uleb128(self.data, pos)?;
-            pos += n;
+            pos = pos
+                .checked_add(n)
+                .ok_or_else(|| CoreError::InvalidInput("class_data offset overflow".to_string()))?;
             method_acc = method_acc.wrapping_add(diff);
             virtual_methods.push(EncodedMethod {
                 method_idx: method_acc,
@@ -422,13 +619,29 @@ impl<'a> DexFile<'a> {
     }
 
     fn parse_code_item(&self, code_off: u32) -> Result<CodeItem, CoreError> {
-        let base = code_off as usize;
+        let base = usize::try_from(code_off)
+            .map_err(|_| CoreError::InvalidInput("code_off exceeds usize".to_string()))?;
         let registers_size = read_u16(self.data, base)?;
-        let ins_size = read_u16(self.data, base + 2)?;
-        let outs_size = read_u16(self.data, base + 4)?;
-        let insns_size = read_u32(self.data, base + 12)? as usize;
+        let ins_size = read_u16(
+            self.data,
+            base.checked_add(2)
+                .ok_or_else(|| CoreError::InvalidInput("code_item offset overflow".to_string()))?,
+        )?;
+        let outs_size = read_u16(
+            self.data,
+            base.checked_add(4)
+                .ok_or_else(|| CoreError::InvalidInput("code_item offset overflow".to_string()))?,
+        )?;
+        let insns_size = usize::try_from(read_u32(
+            self.data,
+            base.checked_add(12)
+                .ok_or_else(|| CoreError::InvalidInput("code_item offset overflow".to_string()))?,
+        )?)
+        .map_err(|_| CoreError::InvalidInput("insns_size exceeds usize".to_string()))?;
 
-        let insns_start = base + 16;
+        let insns_start = base
+            .checked_add(16)
+            .ok_or_else(|| CoreError::InvalidInput("code_item offset overflow".to_string()))?;
         let insns_bytes = insns_size
             .checked_mul(2)
             .ok_or_else(|| CoreError::InvalidInput("insns_size overflow".to_string()))?;
@@ -442,7 +655,7 @@ impl<'a> DexFile<'a> {
             )));
         }
 
-        let mut insns = Vec::with_capacity(insns_size);
+        let mut insns = Vec::with_capacity(insns_size.min(MAX_PREALLOC_ITEMS));
         for i in 0..insns_size {
             insns.push(read_u16(self.data, insns_start + i * 2)?);
         }
@@ -454,6 +667,59 @@ impl<'a> DexFile<'a> {
             insns,
         })
     }
+}
+
+fn validate_dex_section(
+    data_len: usize,
+    size: u32,
+    off: u32,
+    elem_size: usize,
+    name: &str,
+) -> Result<(), CoreError> {
+    if size == 0 {
+        return Ok(());
+    }
+    let off_usize = usize::try_from(off)
+        .map_err(|_| CoreError::InvalidInput(format!("DEX {name} offset exceeds usize")))?;
+    let size_usize = usize::try_from(size)
+        .map_err(|_| CoreError::InvalidInput(format!("DEX {name} count exceeds usize")))?;
+    let byte_len = size_usize
+        .checked_mul(elem_size)
+        .ok_or_else(|| CoreError::InvalidInput(format!("DEX {name} table size overflow")))?;
+    let end = off_usize
+        .checked_add(byte_len)
+        .ok_or_else(|| CoreError::InvalidInput(format!("DEX {name} table range overflow")))?;
+    if end > data_len {
+        return Err(CoreError::InvalidInput(format!(
+            "DEX {name} table out of bounds ({off_usize}..{end} > {data_len})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_class_data_counts(
+    remaining_bytes: usize,
+    static_fields_size: u32,
+    instance_fields_size: u32,
+    direct_methods_size: u32,
+    virtual_methods_size: u32,
+) -> Result<(), CoreError> {
+    let field_count = u64::from(static_fields_size)
+        .checked_add(u64::from(instance_fields_size))
+        .ok_or_else(|| CoreError::InvalidInput("DEX class_data field count overflow".to_string()))?;
+    let method_count = u64::from(direct_methods_size)
+        .checked_add(u64::from(virtual_methods_size))
+        .ok_or_else(|| CoreError::InvalidInput("DEX class_data method count overflow".to_string()))?;
+    let min_bytes = field_count
+        .checked_mul(2)
+        .and_then(|f| method_count.checked_mul(3).and_then(|m| f.checked_add(m)))
+        .ok_or_else(|| CoreError::InvalidInput("DEX class_data size overflow".to_string()))?;
+    if min_bytes > remaining_bytes as u64 {
+        return Err(CoreError::InvalidInput(format!(
+            "DEX class_data declares more fields/methods ({min_bytes} min bytes) than remaining data ({remaining_bytes} bytes)"
+        )));
+    }
+    Ok(())
 }
 
 /// Lists all DEX classes across a standalone `.dex` file or all `classes*.dex` entries in an `.apk`/`.zip`.
@@ -572,9 +838,16 @@ pub fn search_dex_strings(
 
     for (dex_name, bytes) in entries {
         let dex = DexFile::parse(&bytes)?;
-        for idx in 0..dex.header.string_ids_size {
+        let max_strings = dex
+            .header
+            .string_ids_size
+            .min((bytes.len() / 4) as u32);
+        for idx in 0..max_strings {
             if hits.len() >= MAX_STRING_HITS {
                 return Ok(hits);
+            }
+            if dex.string_data_offset(idx).is_err() {
+                break;
             }
             if let Ok(value) = dex.get_string(idx) {
                 let matched = match &compiled_regex {
@@ -615,6 +888,12 @@ pub fn replace_dex_strings(
     let raw = read_file_bytes(path)?;
 
     if is_dex_bytes(&raw) {
+        if raw.len() > MAX_DEX_FILE_BYTES {
+            return Err(CoreError::FileTooLarge {
+                size: raw.len() as u64,
+                limit: MAX_DEX_FILE_BYTES,
+            });
+        }
         let standalone_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -633,7 +912,7 @@ pub fn replace_dex_strings(
         }
 
         let total_bytes = patched.len() as u64;
-        fs::write(path, &patched)?;
+        write_file_atomic_no_symlink(path, &patched)?;
         return Ok(OpStats {
             processed_files: 1,
             processed_dirs: 0,
@@ -653,8 +932,12 @@ pub fn replace_dex_strings(
             let mut entry = archive
                 .by_name(&name)
                 .map_err(|e| CoreError::Archive(format!("Failed to read '{name}': {e}")))?;
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
+            let buf = security::read_limited(&mut entry, MAX_DEX_FILE_BYTES).map_err(|e| match e {
+                CoreError::Io(io_err) => {
+                    CoreError::Archive(format!("Failed to decompress DEX entry '{name}': {io_err}"))
+                }
+                other => other,
+            })?;
             drop(entry);
 
             let (patched, replaced_count) = patch_dex_string_pool(buf, find, replace)?;
@@ -670,7 +953,7 @@ pub fn replace_dex_strings(
 
         let processed_files = replacements.len();
         let updated_zip = rewrite_zip_with_replacements(&raw, &replacements)?;
-        fs::write(path, &updated_zip)?;
+        write_file_atomic_no_symlink(path, &updated_zip)?;
 
         return Ok(OpStats {
             processed_files,
@@ -690,18 +973,26 @@ fn patch_dex_string_pool(
     replace: &str,
 ) -> Result<(Vec<u8>, usize), CoreError> {
     let header = DexFile::parse(&buf)?.header;
-    let string_ids_off = header.string_ids_off as usize;
-    let string_ids_size = header.string_ids_size as usize;
+    let string_ids_off = usize::try_from(header.string_ids_off)
+        .map_err(|_| CoreError::InvalidInput("string_ids_off exceeds usize".to_string()))?;
+    let string_ids_size = usize::try_from(header.string_ids_size)
+        .map_err(|_| CoreError::InvalidInput("string_ids_size exceeds usize".to_string()))?;
 
     let mut replaced_count = 0usize;
 
     for idx in 0..string_ids_size {
-        let entry_off = string_ids_off
-            .checked_add(idx * 4)
+        let delta = idx
+            .checked_mul(4)
             .ok_or_else(|| CoreError::InvalidInput("string_ids offset overflow".to_string()))?;
-        let data_off = read_u32(&buf, entry_off)? as usize;
+        let entry_off = string_ids_off
+            .checked_add(delta)
+            .ok_or_else(|| CoreError::InvalidInput("string_ids offset overflow".to_string()))?;
+        let data_off = usize::try_from(read_u32(&buf, entry_off)?)
+            .map_err(|_| CoreError::InvalidInput("string_data_off exceeds usize".to_string()))?;
         let (_utf16_len, consumed) = read_uleb128(&buf, data_off)?;
-        let str_start = data_off + consumed;
+        let str_start = data_off
+            .checked_add(consumed)
+            .ok_or_else(|| CoreError::InvalidInput("string_data offset overflow".to_string()))?;
         if str_start > buf.len() {
             return Err(CoreError::InvalidInput(format!(
                 "string_data_off 0x{data_off:x} out of bounds"
@@ -718,6 +1009,12 @@ fn patch_dex_string_pool(
             CoreError::InvalidInput("DEX buffer exceeded 4 GiB limit while patching".to_string())
         })?;
         append_dex_string_item(&mut buf, &updated);
+        if buf.len() > MAX_DEX_FILE_BYTES {
+            return Err(CoreError::FileTooLarge {
+                size: buf.len() as u64,
+                limit: MAX_DEX_FILE_BYTES,
+            });
+        }
         buf[entry_off..entry_off + 4].copy_from_slice(&new_off.to_le_bytes());
         replaced_count += 1;
     }
@@ -751,15 +1048,28 @@ fn rewrite_zip_with_replacements(
 ) -> Result<Vec<u8>, CoreError> {
     let mut archive = ZipArchive::new(Cursor::new(original_zip))
         .map_err(|e| CoreError::Archive(format!("Failed to reopen APK/ZIP: {e}")))?;
+    if archive.len() > MAX_APK_ZIP_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "APK/ZIP exceeds maximum entry count ({MAX_APK_ZIP_ENTRIES})"
+        )));
+    }
 
-    let mut out_cursor = Cursor::new(Vec::with_capacity(original_zip.len() + 4096));
+    let mut out_cursor = Cursor::new(Vec::with_capacity(
+        original_zip
+            .len()
+            .saturating_add(4096)
+            .min(MAX_APK_CONTAINER_BYTES),
+    ));
     {
         let mut writer = ZipWriter::new(&mut out_cursor);
         for i in 0..archive.len() {
             let entry = archive
-                .by_index(i)
+                .by_index_raw(i)
                 .map_err(|e| CoreError::Archive(format!("Failed to read ZIP entry #{i}: {e}")))?;
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .map_err(|e| CoreError::Archive(format!("Invalid ZIP entry name #{i}: {e}")))?
+                .into_owned();
             if let Some(new_bytes) = replacements.get(&name) {
                 let method = match entry.compression() {
                     CompressionMethod::Stored => CompressionMethod::Stored,
@@ -767,7 +1077,7 @@ fn rewrite_zip_with_replacements(
                 };
                 let mut opts = SimpleFileOptions::default().compression_method(method);
                 if let Some(mode) = entry.unix_mode() {
-                    opts = opts.unix_permissions(mode);
+                    opts = opts.unix_permissions(mode & 0o777);
                 }
                 drop(entry);
                 writer
@@ -1810,6 +2120,12 @@ fn load_dex_entries(
     let raw = read_file_bytes(path)?;
 
     if is_dex_bytes(&raw) {
+        if raw.len() > MAX_DEX_FILE_BYTES {
+            return Err(CoreError::FileTooLarge {
+                size: raw.len() as u64,
+                limit: MAX_DEX_FILE_BYTES,
+            });
+        }
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -1829,13 +2145,18 @@ fn load_dex_entries(
         let mut archive = ZipArchive::new(Cursor::new(&raw))
             .map_err(|e| CoreError::Archive(format!("Failed to open APK/ZIP: {e}")))?;
         let names = collect_zip_dex_names(&mut archive, dex_name_filter)?;
-        let mut out = Vec::with_capacity(names.len());
+        let mut out = Vec::with_capacity(names.len().min(MAX_PREALLOC_ITEMS));
         for name in names {
             let mut entry = archive
                 .by_name(&name)
                 .map_err(|e| CoreError::Archive(format!("Failed to read '{name}': {e}")))?;
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut bytes)?;
+            let bytes =
+                security::read_limited(&mut entry, MAX_DEX_FILE_BYTES).map_err(|e| match e {
+                    CoreError::Io(io_err) => CoreError::Archive(format!(
+                        "Failed to decompress DEX entry '{name}': {io_err}"
+                    )),
+                    other => other,
+                })?;
             out.push((name, bytes));
         }
         return Ok(out);
@@ -1850,15 +2171,23 @@ fn collect_zip_dex_names<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     dex_name_filter: Option<&str>,
 ) -> Result<Vec<String>, CoreError> {
+    if archive.len() > MAX_APK_ZIP_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "APK/ZIP exceeds maximum entry count ({MAX_APK_ZIP_ENTRIES})"
+        )));
+    }
     let mut names = Vec::new();
     for i in 0..archive.len() {
         let entry = archive
-            .by_index(i)
+            .by_index_raw(i)
             .map_err(|e| CoreError::Archive(format!("Failed to inspect ZIP entry #{i}: {e}")))?;
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| CoreError::Archive(format!("Invalid ZIP entry name #{i}: {e}")))?
+            .into_owned();
         if let Some(filter) = dex_name_filter {
             if name == filter {
                 names.push(name);
@@ -1902,16 +2231,154 @@ fn dex_sort_key(name: &str) -> (u32, &str) {
     (u32::MAX, name)
 }
 
-fn read_file_bytes(path: &Path) -> Result<Vec<u8>, CoreError> {
-    fs::read(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            CoreError::NotFound(format!("{}: {err}", path.display()))
+struct AtomicTempGuard {
+    path: Option<PathBuf>,
+}
+
+impl AtomicTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for AtomicTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
         }
-        std::io::ErrorKind::PermissionDenied => {
+    }
+}
+
+fn map_io_err(err: std::io::Error, path: &Path) -> CoreError {
+    match err.kind() {
+        ErrorKind::NotFound => CoreError::NotFound(format!("{}: {err}", path.display())),
+        ErrorKind::PermissionDenied => {
             CoreError::PermissionDenied(format!("{}: {err}", path.display()))
         }
+        ErrorKind::AlreadyExists => CoreError::AlreadyExists(format!("{}: {err}", path.display())),
         _ => CoreError::Io(err),
-    })
+    }
+}
+
+fn read_file_bytes(path: &Path) -> Result<Vec<u8>, CoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
+    let meta = fs::metadata(path).map_err(|e| map_io_err(e, path))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_APK_CONTAINER_BYTES as u64 {
+        return Err(CoreError::FileTooLarge {
+            size: meta.len(),
+            limit: MAX_APK_CONTAINER_BYTES,
+        });
+    }
+    let file = File::open(path).map_err(|e| map_io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| map_io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    security::read_limited(file, MAX_APK_CONTAINER_BYTES)
+}
+
+fn check_regular_write_dest(path: &Path) -> Result<Option<fs::Permissions>, CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(lmeta) => {
+            if lmeta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to overwrite symbolic link: {}",
+                    path.display()
+                )));
+            }
+            if lmeta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target path is a directory: {}",
+                    path.display()
+                )));
+            }
+            Ok(Some(lmeta.permissions()))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(map_io_err(e, path)),
+    }
+}
+
+fn write_file_atomic_no_symlink(dest_path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let existing_perms = check_regular_write_dest(dest_path)?;
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("output.dex");
+
+    let mut created: Option<(File, PathBuf)> = None;
+    for _ in 0..TEMP_WRITE_ATTEMPTS {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".{file_name}.rs_tmp_{token}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(e, &candidate)),
+        }
+    }
+
+    let (mut tmp_file, tmp_path) = created.ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary DEX file",
+        ))
+    })?;
+    let mut guard = AtomicTempGuard::new(tmp_path.clone());
+
+    tmp_file
+        .write_all(bytes)
+        .map_err(|e| map_io_err(e, &tmp_path))?;
+    tmp_file.flush().map_err(|e| map_io_err(e, &tmp_path))?;
+    if let Some(perms) = existing_perms {
+        let _ = tmp_file.set_permissions(perms);
+    }
+    drop(tmp_file);
+
+    check_regular_write_dest(dest_path)?;
+    #[cfg(windows)]
+    {
+        if fs::symlink_metadata(dest_path).is_ok() {
+            fs::remove_file(dest_path).map_err(|e| map_io_err(e, dest_path))?;
+        }
+    }
+    fs::rename(&tmp_path, dest_path).map_err(|e| map_io_err(e, dest_path))?;
+    guard.disarm();
+    Ok(())
 }
 
 fn is_dex_bytes(data: &[u8]) -> bool {
@@ -1956,11 +2423,11 @@ fn read_u32(data: &[u8], offset: usize) -> Result<u32, CoreError> {
 fn read_uleb128(data: &[u8], offset: usize) -> Result<(u32, usize), CoreError> {
     let mut result = 0u32;
     for i in 0..5 {
-        let byte = *data.get(offset + i).ok_or_else(|| {
-            CoreError::InvalidInput(format!(
-                "Truncated ULEB128 at offset 0x{:x}",
-                offset + i
-            ))
+        let pos = offset
+            .checked_add(i)
+            .ok_or_else(|| CoreError::InvalidInput("ULEB128 offset overflow".to_string()))?;
+        let byte = *data.get(pos).ok_or_else(|| {
+            CoreError::InvalidInput(format!("Truncated ULEB128 at offset 0x{pos:x}"))
         })?;
         result |= u32::from(byte & 0x7f) << (i * 7);
         if byte & 0x80 == 0 {
@@ -1976,11 +2443,11 @@ fn read_uleb128(data: &[u8], offset: usize) -> Result<(u32, usize), CoreError> {
 fn read_sleb128(data: &[u8], offset: usize) -> Result<(i32, usize), CoreError> {
     let mut result = 0i32;
     for i in 0..5 {
-        let byte = *data.get(offset + i).ok_or_else(|| {
-            CoreError::InvalidInput(format!(
-                "Truncated SLEB128 at offset 0x{:x}",
-                offset + i
-            ))
+        let pos = offset
+            .checked_add(i)
+            .ok_or_else(|| CoreError::InvalidInput("SLEB128 offset overflow".to_string()))?;
+        let byte = *data.get(pos).ok_or_else(|| {
+            CoreError::InvalidInput(format!("Truncated SLEB128 at offset 0x{pos:x}"))
         })?;
         let shift = i * 7;
         result |= i32::from(byte & 0x7f) << shift;

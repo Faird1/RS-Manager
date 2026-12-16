@@ -17,18 +17,19 @@ All APK parsing, binary resource compilation, Dalvik bytecode disassembly, align
 
 ## 1. APK Metadata & Certificate Inspection
 
-`inspect_apk(apk_path)` reads `AndroidManifest.xml` directly from the ZIP container and scans both `META-INF/*.RSA` / `.DSA` / `.EC` entries and the ZIP APK Signing Block (`"APK Sig Block 42"`):
+`inspect_apk(apk_path)` reads `AndroidManifest.xml` directly from the ZIP container (bounded to `16 MiB`; `resources.arsc` bounded to `64 MiB`) and scans both `META-INF/*.RSA` / `.DSA` / `.EC` entries (bounded to `256 KiB`, fallback DER scan capped at `64` attempts) and the ZIP APK Signing Block (`"APK Sig Block 42"`):
 
 - Extracts package name, `versionCode`, `versionName`, `minSdkVersion`, `targetSdkVersion`, declared permissions, and component/activity entries.
 - Detects present signature schemes: **v1** (JAR), **v2** (`0x7109871a`), **v3** (`0xf05368c0`), and **v3.1** (`0x1b93ad61`).
 - Parses DER-encoded X.509 certificates to report subject, issuer, validity window, and SHA-1 / SHA-256 fingerprints.
+- **Verification Scope:** `inspect_apk` reports **structural, unverified** certificate metadata extracted from the archive; it does not verify cryptographic JAR digests or APK Signing Block signatures over the entire file. Use `apksigner verify --print-certs` for full cryptographic signature verification.
 
 ---
 
 ## 2. Binary Android XML (`AXML`)
 
-- **Decompilation (`decompile_axml`)**: parses `RES_XML_TYPE` (`0x0003`) chunks including the string pool (`RES_STRING_POOL_TYPE`), resource ID map (`RES_XML_RESOURCE_MAP_TYPE`), namespaces, start/end elements, CDATA, and typed attribute values (`TYPE_STRING`, `TYPE_REFERENCE`, `TYPE_DIMENSION`, `TYPE_FRACTION`, `TYPE_INT_BOOLEAN`, `TYPE_INT_COLOR_*`, etc.). Supports both standalone `.xml` files and archive VFS paths (`app.apk!/AndroidManifest.xml`).
-- **Compilation (`save_axml_in_apk`)**: re-encodes edited XML back into Android binary `AXML` format using the `android.R.attr` resource ID table and writes the entry back into the APK container while preserving uncompressed `Stored` entries elsewhere in the archive.
+- **Decompilation (`decompile_axml`)**: parses `RES_XML_TYPE` (`0x0003`) chunks including the string pool (`RES_STRING_POOL_TYPE`), resource ID map (`RES_XML_RESOURCE_MAP_TYPE`), namespaces, start/end elements, CDATA, and typed attribute values (`TYPE_STRING`, `TYPE_REFERENCE`, `TYPE_DIMENSION`, `TYPE_FRACTION`, `TYPE_INT_BOOLEAN`, `TYPE_INT_COLOR_*`, etc.), enforcing bounds-before-allocation checks, `attr_size >= 20`, and `MAX_XML_DEPTH = 256`. Supports both standalone `.xml` files and archive VFS paths (`app.apk!/AndroidManifest.xml`).
+- **Compilation (`save_axml_in_apk`)**: validates the target APK entry path (blocking traversal and control characters), re-encodes edited XML back into Android binary `AXML` format using the `android.R.attr` resource ID table, and rewrites the APK via an atomic `O_EXCL` sibling temp file while preserving uncompressed `Stored` entries elsewhere in the archive.
 - **Metadata Patching (`edit_apk_metadata`)**: high-level helper for modifying manifest fields (such as package name, app label, version name/code) with optional automatic alignment and re-signing.
 
 ---
@@ -44,9 +45,9 @@ All APK parsing, binary resource compilation, Dalvik bytecode disassembly, align
 
 `crates/rs-core/src/apk/dex.rs` handles both standalone `.dex` files and multi-DEX APKs (`classes.dex`, `classes2.dex`, …):
 
-- **Header & Tables**: validates little-endian 112-byte DEX headers (`dex\n035\0` through `dex\n041\0`) and decodes `string_ids`, `type_ids`, `proto_ids`, `field_ids`, `method_ids`, and `class_defs` (including MUTF-8 and ULEB128/SLEB128 encodings).
+- **Header & Tables**: validates little-endian 112-byte DEX headers (`dex\n035\0` through `dex\n041\0`) and all 6 section tables before allocation, decoding `string_ids`, `type_ids`, `proto_ids`, `field_ids`, `method_ids`, and `class_defs` (including MUTF-8 and ULEB128/SLEB128 encodings) with checked arithmetic safe on 32-bit targets.
 - **Dalvik Disassembly (`disassemble_dex_class`)**: decodes `class_data_item` fields and `code_item` instruction streams into readable Smali method listings.
-- **String Pool Search & Live Patching (`search_dex_strings`, `replace_dex_strings`)**: searches DEX string constants (plain substring or regular expression) and patches string pool entries in place, rebuilding affected data offsets and automatically recomputing:
+- **String Pool Search & Live Patching (`search_dex_strings`, `replace_dex_strings`)**: searches DEX string constants (plain substring or regular expression) and patches string pool entries in place (capped at `128 MiB`, written atomically via `O_EXCL` temp+rename), rebuilding affected data offsets and automatically recomputing:
   1. The 20-byte **SHA-1 signature** over bytes `32..EOF` (`header.signature`).
   2. The 4-byte **Adler-32 checksum** over bytes `12..EOF` (`header.checksum`).
 
@@ -54,7 +55,7 @@ All APK parsing, binary resource compilation, Dalvik bytecode disassembly, align
 
 ## 5. Zipalign & APK Signature Scheme v1 + v2
 
-`sign_and_align_apk` and `sign_apk_with_key_id` perform a full Android-compatible alignment and signing pipeline:
+`sign_and_align_apk` and `sign_apk_with_key_id` perform a full Android-compatible alignment and signing pipeline (rejecting control characters or duplicate normalized entry names in JAR manifests and writing outputs atomically via `O_EXCL` temp+rename):
 
 1. **Archive Cleanup & Alignment (`zipalign`)**:
    - Strips previous `META-INF/*.SF`, `META-INF/*.RSA`/`DSA`/`EC`, and `META-INF/MANIFEST.MF` entries prior to re-signing.
@@ -69,9 +70,11 @@ All APK parsing, binary resource compilation, Dalvik bytecode disassembly, align
 
 ## 6. Multi-Keystore Management
 
-Signing keys are stored under `$RS_MANAGER_DATA_DIR/keystores/` (falling back to `$HOME/.config/rs-manager/keystores/` on desktop):
+Signing keys are stored under `$RS_MANAGER_DATA_DIR/keystores/` (or the in-process directory registered via `rs_core::set_app_data_dir`, falling back to `$HOME/.config/rs-manager/keystores/` on desktop; world-writable `/tmp` fallbacks are not used). Directories are locked to `0700` and `key.pem`, `cert.pem`, and `meta.json` are written atomically via `O_EXCL` `0600` temp files; PEM strings are cleared in memory via `zeroize`.
 
-- **Built-in Key (`builtin-rs-manager`)**: deterministic fallback key available immediately for local testing.
-- **Key Generation (`generate_signing_key`)**: generates a 2048-bit RSA private key (`PKCS#8` PEM) and self-signed X.509 certificate (PEM) in pure Rust with user-specified Common Name (`CN`) and Organization (`O`).
-- **PEM Import (`import_signing_key`)**: validates and stores user-supplied private key and X.509 certificate PEM pairs.
-- **Split APK Merging (`merge_split_apk`)**: unpacks `.xapk` and `.apks` split bundles, merges base + config split resources, DEX files, and native ABI libraries into a single APK, and runs `zipalign` + v1/v2 signing.
+- **Built-in Ephemeral Key (`builtin-rs-manager`)**: generated ephemerally per process at runtime via `OsRng` (RSA-2048) for quick local testing — never a hardcoded or deterministic key. Create or import a persistent keystore for reproducible app signatures.
+- **Key Generation (`generate_signing_key`)**: generates a 2048-bit RSA private key (`PKCS#8` PEM) and self-signed X.509 certificate (PEM) in pure Rust with validated Common Name (`CN`) and Organization (`O`).
+- **PEM Import (`import_signing_key`)**: enforces bounded PEM reads (`256 KiB`), minimum **2048-bit RSA** key size, and **SubjectPublicKeyInfo (SPKI) match** between the private key and X.509 certificate on both import and signing.
+- **Split APK Merging (`merge_split_apk`)**: unpacks `.xapk` and `.apks` split bundles under bounded extraction budgets, merges base + config split resources, DEX files, and native ABI libraries into a single APK, and runs `zipalign` + v1/v2 signing.
+
+See [SECURITY.md](../SECURITY.md) for keystore storage, Android backup exclusion, and `rsa 0.9.10` security notes.

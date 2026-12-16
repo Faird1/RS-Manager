@@ -37,6 +37,11 @@ pub fn get_root_mode() -> bool {
 }
 
 pub fn set_privilege_mode(mode: &str) -> Result<String, CoreError> {
+    if crate::security::contains_control_chars(mode) {
+        return Err(CoreError::InvalidInput(
+            "Invalid privilege mode: control characters are not allowed".to_string(),
+        ));
+    }
     let normalized = mode.trim().to_ascii_lowercase();
     let code = match normalized.as_str() {
         "normal" => PRIV_NORMAL,

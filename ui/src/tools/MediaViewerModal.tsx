@@ -15,6 +15,7 @@ import {
 import { read_media_preview } from "../api";
 import type { FileEntry, MediaPreview } from "../types";
 import { formatApiError, formatBytes } from "../utils/format";
+import "./MediaViewerModal.css";
 
 export interface MediaViewerModalProps {
   entry: FileEntry;
@@ -84,71 +85,135 @@ function classifyMedia(mimeType: string, name: string): MediaKind {
   return "unknown";
 }
 
+const ALLOWED_MEDIA_MIME_RE =
+  /^(image\/(png|jpeg|jpg|gif|webp|bmp|svg\+xml|x-icon|avif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|font\/[a-z0-9.+-]+|application\/(font-woff|font-woff2|vnd\.ms-fontobject))$/i;
+
+const MAX_FONT_DECODED_BYTES = 16 * 1024 * 1024; // 16 MiB
+const MAX_BASE64_LENGTH = Math.ceil((MAX_FONT_DECODED_BYTES * 4) / 3) + 4096;
+
+function isAllowedMediaMime(mime: string): boolean {
+  return ALLOWED_MEDIA_MIME_RE.test(mime.trim());
+}
+
+function estimateBase64DecodedBytes(base64: string): number {
+  const stripped = base64.replace(/\s+/g, "");
+  if (stripped.length === 0) return 0;
+  const padding = stripped.endsWith("==")
+    ? 2
+    : stripped.endsWith("=")
+      ? 1
+      : 0;
+  return Math.max(0, Math.floor((stripped.length * 3) / 4) - padding);
+}
+
 function resolveMimeType(mimeType: string, name: string): string {
-  if (mimeType && mimeType !== "application/octet-stream") {
-    return mimeType;
+  const trimmed = mimeType.trim();
+  if (trimmed && trimmed.toLowerCase() !== "application/octet-stream") {
+    return isAllowedMediaMime(trimmed) ? trimmed.toLowerCase() : "";
   }
   const ext = getExtension(name);
+  let inferred = "";
   switch (ext) {
     case "png":
-      return "image/png";
+      inferred = "image/png";
+      break;
     case "jpg":
     case "jpeg":
-      return "image/jpeg";
+      inferred = "image/jpeg";
+      break;
     case "gif":
-      return "image/gif";
+      inferred = "image/gif";
+      break;
     case "webp":
-      return "image/webp";
+      inferred = "image/webp";
+      break;
     case "svg":
-      return "image/svg+xml";
+      inferred = "image/svg+xml";
+      break;
     case "ico":
-      return "image/x-icon";
+      inferred = "image/x-icon";
+      break;
     case "bmp":
-      return "image/bmp";
+      inferred = "image/bmp";
+      break;
     case "avif":
-      return "image/avif";
+      inferred = "image/avif";
+      break;
     case "mp3":
-      return "audio/mpeg";
+      inferred = "audio/mpeg";
+      break;
     case "wav":
-      return "audio/wav";
+      inferred = "audio/wav";
+      break;
     case "ogg":
     case "oga":
-      return "audio/ogg";
+      inferred = "audio/ogg";
+      break;
     case "flac":
-      return "audio/flac";
+      inferred = "audio/flac";
+      break;
     case "m4a":
-      return "audio/mp4";
+      inferred = "audio/mp4";
+      break;
     case "aac":
-      return "audio/aac";
+      inferred = "audio/aac";
+      break;
     case "opus":
-      return "audio/opus";
+      inferred = "audio/opus";
+      break;
     case "mp4":
     case "m4v":
-      return "video/mp4";
+      inferred = "video/mp4";
+      break;
     case "webm":
-      return "video/webm";
+      inferred = "video/webm";
+      break;
     case "ogv":
-      return "video/ogg";
+      inferred = "video/ogg";
+      break;
     case "mov":
-      return "video/quicktime";
+      inferred = "video/quicktime";
+      break;
     case "ttf":
-      return "font/ttf";
+      inferred = "font/ttf";
+      break;
     case "otf":
-      return "font/otf";
+      inferred = "font/otf";
+      break;
     case "woff":
-      return "font/woff";
+      inferred = "font/woff";
+      break;
     case "woff2":
-      return "font/woff2";
+      inferred = "font/woff2";
+      break;
     default:
-      return mimeType || "application/octet-stream";
+      inferred = "";
+      break;
   }
+  return inferred && isAllowedMediaMime(inferred) ? inferred : "";
 }
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
-  const binary = window.atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
+  if (base64.length > MAX_BASE64_LENGTH) {
+    throw new Error(
+      "Файл превышает допустимый клиентский лимит предпросмотра (16 МиБ).",
+    );
+  }
+  const stripped = base64.replace(/\s+/g, "");
+  const estimatedBytes = estimateBase64DecodedBytes(stripped);
+  if (estimatedBytes > MAX_FONT_DECODED_BYTES) {
+    throw new Error(
+      "Файл превышает допустимый клиентский лимит предпросмотра (16 МиБ).",
+    );
+  }
+  const binary = window.atob(stripped);
+  if (binary.length > MAX_FONT_DECODED_BYTES) {
+    throw new Error(
+      "Файл превышает допустимый клиентский лимит предпросмотра (16 МиБ).",
+    );
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes.buffer;
@@ -234,17 +299,39 @@ export function MediaViewerModal({
     [preview, entry.name],
   );
 
+  const mediaSizeExceeded = useMemo(
+    () =>
+      Boolean(
+        preview?.data_base64 &&
+          (preview.data_base64.length > MAX_BASE64_LENGTH ||
+            estimateBase64DecodedBytes(preview.data_base64) >
+              MAX_FONT_DECODED_BYTES),
+      ),
+    [preview],
+  );
+
   const mediaKind = useMemo<MediaKind>(() => {
     if (!preview) {
       return classifyMedia("", entry.name);
+    }
+    if (!effectiveMime || !isAllowedMediaMime(effectiveMime)) {
+      return "unknown";
     }
     return classifyMedia(effectiveMime, preview.name || entry.name);
   }, [preview, effectiveMime, entry.name]);
 
   const dataUri = useMemo(() => {
-    if (!preview || !preview.data_base64) return "";
+    if (
+      !preview ||
+      !preview.data_base64 ||
+      !effectiveMime ||
+      !isAllowedMediaMime(effectiveMime) ||
+      mediaSizeExceeded
+    ) {
+      return "";
+    }
     return `data:${effectiveMime};base64,${preview.data_base64}`;
-  }, [preview, effectiveMime]);
+  }, [preview, effectiveMime, mediaSizeExceeded]);
 
   // Load font via FontFace API when viewing a font file
   useEffect(() => {
@@ -252,6 +339,15 @@ export function MediaViewerModal({
       setFontFamily(null);
       setFontStatus("idle");
       setFontError(null);
+      return;
+    }
+
+    if (mediaSizeExceeded) {
+      setFontFamily(null);
+      setFontStatus("error");
+      setFontError(
+        "Файл шрифта превышает допустимый клиентский лимит предпросмотра (16 МиБ).",
+      );
       return;
     }
 
@@ -301,7 +397,7 @@ export function MediaViewerModal({
         }
       }
     };
-  }, [mediaKind, preview]);
+  }, [mediaKind, mediaSizeExceeded, preview]);
 
   const handleStepZoom = (dir: -1 | 1) => {
     const idx = ZOOM_STEPS.indexOf(zoom);
@@ -327,8 +423,6 @@ export function MediaViewerModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <style>{MEDIA_VIEWER_STYLES}</style>
-
       <div className="md3-media-shell">
         {/* MD3 Top App Bar */}
         <header className="md3-media-header">
@@ -390,7 +484,7 @@ export function MediaViewerModal({
           <div className="md3-media-infobar">
             <div className="md3-media-meta-chips">
               <span className="md3-media-meta-chip md3-media-mono">
-                {effectiveMime}
+                {effectiveMime || preview.mime_type || "application/octet-stream"}
               </span>
               <span className="md3-media-meta-chip md3-media-mono">
                 {formatBytes(preview.size)}
@@ -484,7 +578,24 @@ export function MediaViewerModal({
                 </button>
               </div>
             </div>
-          ) : preview && mediaKind === "image" ? (
+          ) : mediaSizeExceeded ? (
+            <div className="md3-media-state">
+              <div className="md3-media-error-box">
+                Файл превышает клиентский лимит предпросмотра (16 МиБ).
+                Используйте HEX-редактор для безопасного просмотра.
+              </div>
+              <div className="md3-media-state-actions">
+                <button
+                  type="button"
+                  className="md3-media-filled-btn"
+                  onClick={() => onSwitchToHex(entry.path)}
+                >
+                  <Binary size={16} strokeWidth={2} />
+                  <span>Открыть в HEX-редакторе</span>
+                </button>
+              </div>
+            </div>
+          ) : preview && mediaKind === "image" && dataUri ? (
             <div
               className={`md3-media-image-stage ${
                 zoom === "fit" ? "is-fit" : "is-zoomed"
@@ -532,7 +643,7 @@ export function MediaViewerModal({
                 }
               />
             </div>
-          ) : preview && mediaKind === "audio" ? (
+          ) : preview && mediaKind === "audio" && dataUri ? (
             <div className="md3-media-center-pad">
               <div className="md3-media-audio-card">
                 <div className="md3-media-audio-head">
@@ -553,7 +664,7 @@ export function MediaViewerModal({
                 </audio>
               </div>
             </div>
-          ) : preview && mediaKind === "video" ? (
+          ) : preview && mediaKind === "video" && dataUri ? (
             <div className="md3-media-center-pad">
               <video controls src={dataUri} className="md3-media-video-el">
                 Ваш браузер не поддерживает воспроизведение видео.
@@ -648,7 +759,7 @@ export function MediaViewerModal({
                 <FileQuestion size={28} strokeWidth={1.8} />
               </div>
               <div className="md3-media-empty-title">
-                Предпросмотр для «{effectiveMime || "неизвестно"}» недоступен
+                Предпросмотр для «{effectiveMime || preview?.mime_type || "неизвестно"}» недоступен
               </div>
               <p className="md3-media-empty-desc">
                 Вы можете изучить или отредактировать содержимое файла в
@@ -669,573 +780,5 @@ export function MediaViewerModal({
     </div>
   );
 }
-
-const MEDIA_VIEWER_STYLES = `
-.md3-media-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: color-mix(in srgb, var(--md-sys-color-scrim) 58%, transparent);
-  backdrop-filter: blur(4px);
-  font-family: var(--font-sans);
-}
-
-.md3-media-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.md3-media-shell {
-  width: min(960px, 100%);
-  max-width: 100%;
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--md-sys-color-surface-container-low);
-  color: var(--md-sys-color-on-surface);
-  border-radius: var(--md-sys-shape-corner-xl);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-3);
-  overflow: hidden;
-}
-
-.md3-media-header {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 58px;
-  padding: 8px 14px;
-  background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-media-header-start {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-.md3-media-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.md3-media-title-wrap {
-  min-width: 0;
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.md3-media-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.md3-media-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--md-sys-color-on-surface);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md3-media-badge {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-}
-
-.md3-media-subtitle {
-  font-size: 11px;
-  color: var(--md-sys-color-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md3-media-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.md3-media-tonal-btn,
-.md3-media-filled-btn,
-.md3-media-outlined-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 14px;
-  border-radius: var(--md-sys-shape-corner-full);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  flex-shrink: 0;
-}
-
-.md3-media-tonal-btn {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
-.md3-media-filled-btn {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-
-.md3-media-outlined-btn {
-  background: transparent;
-  border-color: var(--md-sys-color-outline);
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-media-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
-  border: none;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: transparent;
-  color: var(--md-sys-color-on-surface-variant);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.md3-media-icon-btn:hover:not(:disabled) {
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-media-icon-btn:disabled {
-  opacity: 0.45;
-  cursor: wait;
-}
-
-.md3-media-spin {
-  animation: md3-media-rot 0.9s linear infinite;
-}
-
-@keyframes md3-media-rot {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.md3-media-infobar {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
-  background: var(--md-sys-color-surface-container-low);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-media-meta-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.md3-media-meta-chip {
-  font-size: 11.5px;
-  padding: 3px 8px;
-  border-radius: var(--md-sys-shape-corner-sm);
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-media-meta-chip--accent {
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  font-weight: 600;
-}
-
-.md3-media-meta-chip--error {
-  background: var(--md-sys-color-error-container);
-  color: var(--md-sys-color-on-error-container);
-  font-weight: 600;
-}
-
-.md3-media-zoom-bar {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-surface-container-highest);
-  max-width: 100%;
-}
-
-.md3-media-zoom-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  min-height: 34px;
-  border: none;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: transparent;
-  color: var(--md-sys-color-on-surface);
-  cursor: pointer;
-}
-
-.md3-media-zoom-icon-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.md3-media-zoom-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 34px;
-  padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-full);
-  border: none;
-  background: transparent;
-  color: var(--md-sys-color-on-surface-variant);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.md3-media-zoom-btn.is-active {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-
-.md3-media-body {
-  flex: 1 1 0;
-  min-height: 260px;
-  min-width: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  background: var(--md-sys-color-surface-container-lowest);
-}
-
-.md3-media-state {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 28px 16px;
-  color: var(--md-sys-color-on-surface-variant);
-  text-align: center;
-}
-
-.md3-media-state-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
-}
-
-.md3-media-error-box {
-  padding: 12px 16px;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-error-container);
-  color: var(--md-sys-color-on-error-container);
-  max-width: 520px;
-  font-size: 13px;
-}
-
-.md3-media-image-stage {
-  flex: 1 1 0;
-  min-height: 280px;
-  overflow: auto;
-  display: flex;
-  padding: 16px;
-  background-color: var(--md-checker-a, var(--md-sys-color-surface-container-low));
-  background-image:
-    linear-gradient(45deg, var(--md-checker-b, var(--md-sys-color-surface-container-high)) 25%, transparent 25%),
-    linear-gradient(-45deg, var(--md-checker-b, var(--md-sys-color-surface-container-high)) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, var(--md-checker-b, var(--md-sys-color-surface-container-high)) 75%),
-    linear-gradient(-45deg, transparent 75%, var(--md-checker-b, var(--md-sys-color-surface-container-high)) 75%);
-  background-size: 20px 20px;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-}
-
-.md3-media-image-stage.is-fit {
-  align-items: center;
-  justify-content: center;
-}
-
-.md3-media-image-stage.is-zoomed {
-  align-items: flex-start;
-  justify-content: safe center;
-}
-
-.md3-media-center-pad {
-  flex: 1 1 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px 16px;
-}
-
-.md3-media-audio-card {
-  width: min(520px, 100%);
-  padding: 20px;
-  border-radius: var(--md-sys-shape-corner-xl);
-  background: var(--md-sys-color-surface-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-1);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.md3-media-audio-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.md3-media-audio-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: var(--md-sys-shape-corner-lg);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.md3-media-audio-meta {
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-.md3-media-audio-name {
-  font-size: 15px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md3-media-audio-sub {
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
-  margin-top: 2px;
-}
-
-.md3-media-audio-el {
-  width: 100%;
-  outline: none;
-}
-
-.md3-media-video-el {
-  max-width: 100%;
-  max-height: 66dvh;
-  border-radius: var(--md-sys-shape-corner-lg);
-  background: var(--md-sys-color-scrim);
-  box-shadow: var(--md-sys-elevation-2);
-}
-
-.md3-media-font-wrap {
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.md3-media-font-card {
-  padding: 14px;
-  border-radius: var(--md-sys-shape-corner-lg);
-  background: var(--md-sys-color-surface-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.md3-media-font-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.md3-media-font-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.md3-media-font-presets {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.md3-media-preset-chip {
-  min-height: 32px;
-  padding: 0 12px;
-  border-radius: var(--md-sys-shape-corner-full);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-on-surface);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.md3-media-textarea {
-  width: 100%;
-  min-width: 0;
-  resize: vertical;
-  padding: 10px 12px;
-  border-radius: var(--md-sys-shape-corner-md);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-on-surface);
-  font-family: var(--font-sans);
-  font-size: 13.5px;
-  outline: none;
-}
-
-.md3-media-textarea:focus {
-  border-color: var(--md-sys-color-primary);
-}
-
-.md3-media-font-status {
-  padding: 20px;
-  text-align: center;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.md3-media-font-samples {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.md3-media-font-size {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--md-sys-color-primary);
-}
-
-.md3-media-empty-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: var(--md-sys-shape-corner-lg);
-  background: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.md3-media-empty-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-media-empty-desc {
-  margin: 0;
-  max-width: 420px;
-  font-size: 13px;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-@media (max-width: 680px) {
-  .md3-media-overlay {
-    padding: 0;
-  }
-
-  .md3-media-shell {
-    width: 100vw;
-    max-width: 100vw;
-    height: 100dvh;
-    max-height: 100dvh;
-    border-radius: 0;
-    border: none;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .md3-media-icon-btn {
-    min-width: 48px;
-    min-height: 48px;
-  }
-
-  .md3-media-tonal-btn {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 12px;
-  }
-
-  .md3-media-infobar {
-    padding: 8px 10px;
-  }
-
-  .md3-media-zoom-bar {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .md3-media-zoom-icon-btn,
-  .md3-media-zoom-btn {
-    min-height: 40px;
-  }
-}
-
-@media (max-width: 440px) {
-  .md3-media-hide-xs {
-    display: none;
-  }
-}
-`;
 
 export default MediaViewerModal;

@@ -309,8 +309,9 @@ export interface NetConnectionConfig {
   host: string;
   port: number;
   username: string | null;
-  password: string | null;
+  password?: string | null;
   base_path: string;
+  has_password?: boolean;
 }
 
 export interface WifiShareStatus {
@@ -318,6 +319,8 @@ export interface WifiShareStatus {
   port: number | null;
   urls: string[];
   shared_dir: string | null;
+  auth_token?: string | null;
+  auth_username?: string | null;
 }
 
 export interface ShellCommandResult {
@@ -390,7 +393,7 @@ export type ActiveToolModal =
   | { kind: "hex"; path: string }
   | { kind: "viewer"; entry: FileEntry }
   | { kind: "sqlite"; path: string }
-  | { kind: "network"; activePane: PaneId }
+  | { kind: "network"; activePane: PaneId; activePanePath?: string }
   | { kind: "wifi"; currentDir: string }
   | { kind: "terminal"; currentDir: string };
 

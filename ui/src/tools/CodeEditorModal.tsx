@@ -29,6 +29,7 @@ import {
   formatBytes,
   getPathBasename,
 } from "../utils/format";
+import "./CodeEditorModal.css";
 
 export interface CodeEditorModalProps {
   path: string;
@@ -64,6 +65,10 @@ const SUPPORTED_ENCODINGS: readonly { value: string; label: string }[] = [
 
 const MAX_HISTORY = 160;
 const LINE_HEIGHT_PX = 20;
+const FIND_DEBOUNCE_MS = 200;
+const MAX_REGEX_PATTERN_LENGTH = 500;
+const MAX_SEARCH_MATCHES = 5000;
+const REGEX_TIME_BUDGET_MS = 50;
 
 function normalizeEncoding(raw: string | null | undefined): string {
   const lower = (raw ?? "utf-8").trim().toLowerCase();
@@ -142,12 +147,23 @@ function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+interface SearchRegexResult {
+  regex: RegExp | null;
+  error: string | null;
+}
+
 function buildSearchRegex(
   query: string,
   useRegex: boolean,
   matchCase: boolean,
-): { regex: RegExp | null; error: string | null } {
+): SearchRegexResult {
   if (!query) return { regex: null, error: null };
+  if (useRegex && query.length > MAX_REGEX_PATTERN_LENGTH) {
+    return {
+      regex: null,
+      error: `Слишком длинное регулярное выражение (макс. ${MAX_REGEX_PATTERN_LENGTH} символов)`,
+    };
+  }
   const flags = matchCase ? "g" : "gi";
   try {
     const source = useRegex ? query : escapeRegExp(query);
@@ -160,24 +176,171 @@ function buildSearchRegex(
   }
 }
 
-function findAllMatches(content: string, regex: RegExp | null): TextMatch[] {
-  if (!regex || !content) return [];
+interface MatchSearchResult {
+  matches: TextMatch[];
+  truncated: boolean;
+  timedOut: boolean;
+}
+
+function findAllMatches(content: string, regex: RegExp | null): MatchSearchResult {
+  if (!regex || !content) {
+    return { matches: [], truncated: false, timedOut: false };
+  }
   const matches: TextMatch[] = [];
-  regex.lastIndex = 0;
+  const re = new RegExp(regex.source, regex.flags);
+  re.lastIndex = 0;
+  const deadline = performance.now() + REGEX_TIME_BUDGET_MS;
+  let truncated = false;
+  let timedOut = false;
   let m: RegExpExecArray | null;
-  const maxMatches = 5000;
-  while ((m = regex.exec(content)) !== null) {
+
+  while ((m = re.exec(content)) !== null) {
     const start = m.index;
     const end = start + m[0].length;
     matches.push({ start, end });
+
     if (m[0].length === 0) {
-      regex.lastIndex += 1;
+      re.lastIndex += 1;
+      if (re.lastIndex > content.length) {
+        break;
+      }
     }
-    if (matches.length >= maxMatches) {
+
+    if (matches.length >= MAX_SEARCH_MATCHES) {
+      truncated = true;
+      break;
+    }
+
+    if (performance.now() >= deadline) {
+      timedOut = true;
       break;
     }
   }
-  return matches;
+
+  return { matches, truncated, timedOut };
+}
+
+function expandRegexReplacement(
+  template: string,
+  match: RegExpExecArray,
+  input: string,
+): string {
+  const matchStr = match[0];
+  const matchIndex = match.index;
+  let out = "";
+  for (let i = 0; i < template.length; i += 1) {
+    if (template[i] !== "$" || i + 1 >= template.length) {
+      out += template[i];
+      continue;
+    }
+    const next = template[i + 1];
+    if (next === "$") {
+      out += "$";
+      i += 1;
+    } else if (next === "&") {
+      out += matchStr;
+      i += 1;
+    } else if (next === "`") {
+      out += input.slice(0, matchIndex);
+      i += 1;
+    } else if (next === "'") {
+      out += input.slice(matchIndex + matchStr.length);
+      i += 1;
+    } else if (next === "<" && match.groups) {
+      const closeIdx = template.indexOf(">", i + 2);
+      if (closeIdx > i + 2) {
+        const groupName = template.slice(i + 2, closeIdx);
+        if (Object.prototype.hasOwnProperty.call(match.groups, groupName)) {
+          out += match.groups[groupName] ?? "";
+          i = closeIdx;
+          continue;
+        }
+      }
+      out += "$";
+    } else if (next >= "0" && next <= "9") {
+      const twoDigit =
+        i + 2 < template.length &&
+        template[i + 2] >= "0" &&
+        template[i + 2] <= "9"
+          ? Number.parseInt(template.slice(i + 1, i + 3), 10)
+          : -1;
+      if (twoDigit >= 1 && twoDigit < match.length) {
+        out += match[twoDigit] ?? "";
+        i += 2;
+      } else {
+        const oneDigit = Number.parseInt(next, 10);
+        if (oneDigit >= 1 && oneDigit < match.length) {
+          out += match[oneDigit] ?? "";
+          i += 1;
+        } else {
+          out += "$";
+        }
+      }
+    } else {
+      out += "$";
+    }
+  }
+  return out;
+}
+
+interface ReplaceAllResult {
+  nextContent: string;
+  replacedCount: number;
+  truncated: boolean;
+  timedOut: boolean;
+}
+
+function replaceAllBounded(
+  content: string,
+  regex: RegExp,
+  replaceQuery: string,
+  useRegex: boolean,
+): ReplaceAllResult {
+  const re = new RegExp(regex.source, regex.flags);
+  re.lastIndex = 0;
+  const deadline = performance.now() + REGEX_TIME_BUDGET_MS;
+  const parts: string[] = [];
+  let lastCopyIndex = 0;
+  let replacedCount = 0;
+  let truncated = false;
+  let timedOut = false;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(content)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    parts.push(content.slice(lastCopyIndex, start));
+    parts.push(
+      useRegex ? expandRegexReplacement(replaceQuery, m, content) : replaceQuery,
+    );
+    lastCopyIndex = end;
+    replacedCount += 1;
+
+    if (m[0].length === 0) {
+      re.lastIndex += 1;
+      if (re.lastIndex > content.length) {
+        break;
+      }
+    }
+
+    if (replacedCount >= MAX_SEARCH_MATCHES) {
+      truncated = true;
+      break;
+    }
+
+    if (performance.now() >= deadline) {
+      timedOut = true;
+      break;
+    }
+  }
+
+  parts.push(content.slice(lastCopyIndex));
+  return {
+    nextContent: parts.join(""),
+    replacedCount,
+    truncated,
+    timedOut,
+  };
 }
 
 type TokenClass =
@@ -667,10 +830,12 @@ export function CodeEditorModal({
   const [previewMode, setPreviewMode] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [debouncedFindQuery, setDebouncedFindQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
   const [useRegex, setUseRegex] = useState(false);
   const [matchCase, setMatchCase] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [replaceWarning, setReplaceWarning] = useState<string | null>(null);
 
   // Guard states
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -750,15 +915,41 @@ export function CodeEditorModal({
     return offsets;
   }, [lines]);
 
+  useEffect(() => {
+    setReplaceWarning(null);
+    if (!findQuery) {
+      setDebouncedFindQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedFindQuery(findQuery);
+    }, FIND_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [findQuery]);
+
+  const isSearchPending = findQuery !== debouncedFindQuery;
+
   const { regex: searchRegex, error: regexError } = useMemo(
-    () => buildSearchRegex(findQuery, useRegex, matchCase),
-    [findQuery, useRegex, matchCase],
+    () => buildSearchRegex(debouncedFindQuery, useRegex, matchCase),
+    [debouncedFindQuery, useRegex, matchCase],
   );
 
-  const matches = useMemo(
+  const {
+    matches,
+    truncated: searchTruncated,
+    timedOut: searchTimedOut,
+  } = useMemo(
     () => findAllMatches(content, searchRegex),
     [content, searchRegex],
   );
+
+  const searchStatusWarning =
+    regexError ??
+    (searchTimedOut
+      ? `Поиск остановлен по лимиту времени (${REGEX_TIME_BUDGET_MS} мс) — показаны частичные совпадения`
+      : searchTruncated
+        ? `Достигнут лимит совпадений (${MAX_SEARCH_MATCHES}) — показана часть результатов`
+        : replaceWarning);
 
   useEffect(() => {
     if (matches.length === 0) {
@@ -874,21 +1065,27 @@ export function CodeEditorModal({
   );
 
   const handleReplaceCurrent = () => {
-    if (!searchRegex || matches.length === 0) return;
+    if (isSearchPending || !searchRegex || matches.length === 0) return;
     const idx = Math.min(activeMatchIndex, matches.length - 1);
     const target = matches[idx];
-    const matchedSlice = content.slice(target.start, target.end);
     let replacement = replaceQuery;
     if (useRegex) {
-      try {
-        const singleRe = new RegExp(
-          searchRegex.source,
-          matchCase ? "" : "i",
+      const startedAt = performance.now();
+      const singleRe = new RegExp(searchRegex.source, searchRegex.flags);
+      singleRe.lastIndex = target.start;
+      const m = singleRe.exec(content);
+      if (performance.now() - startedAt >= REGEX_TIME_BUDGET_MS) {
+        setReplaceWarning(
+          `Замена заняла более ${REGEX_TIME_BUDGET_MS} мс — упростите регулярное выражение`,
         );
-        replacement = matchedSlice.replace(singleRe, replaceQuery);
-      } catch {
-        replacement = replaceQuery;
+      } else {
+        setReplaceWarning(null);
       }
+      if (m && m.index === target.start) {
+        replacement = expandRegexReplacement(replaceQuery, m, content);
+      }
+    } else {
+      setReplaceWarning(null);
     }
     const nextContent =
       content.slice(0, target.start) + replacement + content.slice(target.end);
@@ -902,13 +1099,28 @@ export function CodeEditorModal({
   };
 
   const handleReplaceAll = () => {
-    if (!searchRegex || matches.length === 0) return;
-    const count = matches.length;
-    const nextContent = useRegex
-      ? content.replace(searchRegex, replaceQuery)
-      : content.replace(searchRegex, () => replaceQuery);
-    pushHistoryValue(nextContent, false);
-    onNotify("info", `Выполнено замен: ${count}`);
+    if (isSearchPending || !searchRegex || matches.length === 0) return;
+    const { nextContent, replacedCount, truncated, timedOut } = replaceAllBounded(
+      content,
+      searchRegex,
+      replaceQuery,
+      useRegex,
+    );
+    if (replacedCount > 0) {
+      pushHistoryValue(nextContent, false);
+    }
+    if (timedOut) {
+      const warn = `Массовая замена остановлена по лимиту времени (${REGEX_TIME_BUDGET_MS} мс). Выполнено замен: ${replacedCount}`;
+      setReplaceWarning(warn);
+      onNotify("info", warn);
+    } else if (truncated) {
+      const warn = `Достигнут лимит массовой замены (${MAX_SEARCH_MATCHES}). Выполнено замен: ${replacedCount}`;
+      setReplaceWarning(warn);
+      onNotify("info", warn);
+    } else {
+      setReplaceWarning(null);
+      onNotify("info", `Выполнено замен: ${replacedCount}`);
+    }
   };
 
   const triggerSave = useCallback(async () => {
@@ -1071,8 +1283,6 @@ export function CodeEditorModal({
       aria-modal="true"
       aria-label={`Редактор кода: ${fileName}`}
     >
-      <style>{CODE_EDITOR_STYLES}</style>
-
       <div className="md3-code-shell">
         {/* MD3 Top App Bar */}
         <header className="md3-code-header">
@@ -1289,22 +1499,26 @@ export function CodeEditorModal({
                   className={`md3-code-match-count md3-code-mono ${
                     regexError ? "is-error" : ""
                   }`}
-                  title={regexError ?? undefined}
+                  title={searchStatusWarning ?? undefined}
                 >
                   {regexError
                     ? "Ошибка Regex"
-                    : findQuery
-                      ? matches.length > 0
-                        ? `${activeMatchIndex + 1}/${matches.length}`
-                        : "0 совп."
-                      : "—"}
+                    : isSearchPending
+                      ? "…"
+                      : debouncedFindQuery
+                        ? matches.length > 0
+                          ? `${activeMatchIndex + 1}/${matches.length}${
+                              searchTruncated || searchTimedOut ? "+" : ""
+                            }`
+                          : "0 совп."
+                        : "—"}
                 </span>
                 <button
                   type="button"
                   className="md3-code-icon-btn md3-code-icon-btn--sm"
                   title="Предыдущее совпадение"
                   aria-label="Предыдущее совпадение"
-                  disabled={matches.length === 0}
+                  disabled={isSearchPending || matches.length === 0}
                   onClick={() => scrollToMatch(activeMatchIndex - 1)}
                 >
                   <ChevronUp size={18} strokeWidth={2} />
@@ -1314,13 +1528,22 @@ export function CodeEditorModal({
                   className="md3-code-icon-btn md3-code-icon-btn--sm"
                   title="Следующее совпадение"
                   aria-label="Следующее совпадение"
-                  disabled={matches.length === 0}
+                  disabled={isSearchPending || matches.length === 0}
                   onClick={() => scrollToMatch(activeMatchIndex + 1)}
                 >
                   <ChevronDown size={18} strokeWidth={2} />
                 </button>
               </div>
             </div>
+
+            {searchStatusWarning && (
+              <div
+                className={`md3-code-find-warn ${regexError ? "is-error" : ""}`}
+                role="status"
+              >
+                {searchStatusWarning}
+              </div>
+            )}
 
             <div className="md3-code-find-row">
               <div className="md3-code-find-field">
@@ -1336,7 +1559,7 @@ export function CodeEditorModal({
                 <button
                   type="button"
                   className="md3-code-tonal-btn"
-                  disabled={matches.length === 0 || saving}
+                  disabled={isSearchPending || matches.length === 0 || saving}
                   onClick={handleReplaceCurrent}
                 >
                   Заменить
@@ -1344,7 +1567,7 @@ export function CodeEditorModal({
                 <button
                   type="button"
                   className="md3-code-tonal-btn"
-                  disabled={matches.length === 0 || saving}
+                  disabled={isSearchPending || matches.length === 0 || saving}
                   onClick={handleReplaceAll}
                 >
                   Все
@@ -1642,779 +1865,5 @@ export function CodeEditorModal({
   );
 }
 
-const CODE_EDITOR_STYLES = `
-.md3-code-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  background: color-mix(in srgb, var(--md-sys-color-scrim) 68%, transparent);
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  padding: 0;
-  font-family: var(--font-sans);
-}
-
-.md3-code-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.md3-code-shell {
-  width: 100%;
-  max-width: 100vw;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--md-sys-color-surface);
-  color: var(--md-sys-color-on-surface);
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  overflow: hidden;
-}
-
-.md3-code-header {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 58px;
-  padding: 8px 14px;
-  background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-code-header-start {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-.md3-code-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.md3-code-title-area {
-  min-width: 0;
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.md3-code-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.md3-code-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--md-sys-color-on-surface);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md3-code-subtitle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--md-sys-color-on-surface-variant);
-  overflow: hidden;
-}
-
-.md3-code-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.md3-code-size {
-  flex-shrink: 0;
-  opacity: 0.85;
-}
-
-.md3-code-pill {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: var(--md-sys-shape-corner-full);
-  letter-spacing: 0.02em;
-}
-
-.md3-code-dirty-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.md3-code-pill--clean {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
-.md3-code-pill--dirty {
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-}
-
-.md3-code-pill--syntax {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-}
-
-.md3-code-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-/* Compact Wrapping Toolbar */
-.md3-code-toolbar {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  background: var(--md-sys-color-surface-container-low);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-code-btn-group {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-full);
-  overflow: hidden;
-  background: var(--md-sys-color-surface-container);
-}
-
-.md3-code-group-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 36px;
-  min-height: 34px;
-  padding: 0 8px;
-  border: none;
-  background: transparent;
-  color: var(--md-sys-color-on-surface);
-  cursor: pointer;
-  transition: background-color 0.14s ease;
-}
-
-.md3-code-group-icon-btn + .md3-code-group-icon-btn {
-  border-left: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-code-group-icon-btn:hover:not(:disabled) {
-  background: var(--md-sys-color-surface-container-highest);
-}
-
-.md3-code-group-icon-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-
-.md3-code-select {
-  height: 36px;
-  max-width: 100%;
-  padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-full);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container);
-  color: var(--md-sys-color-on-surface);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.md3-code-tonal-btn,
-.md3-code-outlined-btn,
-.md3-code-filled-btn,
-.md3-code-danger-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: var(--md-sys-shape-corner-full);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: filter 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
-}
-
-.md3-code-tonal-btn {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
-.md3-code-tonal-btn.is-active {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  border-color: var(--md-sys-color-primary);
-}
-
-.md3-code-outlined-btn {
-  background: transparent;
-  border-color: var(--md-sys-color-outline);
-  color: var(--md-sys-color-primary);
-}
-
-.md3-code-filled-btn {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-
-.md3-code-danger-btn {
-  background: var(--md-sys-color-error);
-  color: var(--md-sys-color-on-error);
-}
-
-.md3-code-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 40px;
-  min-height: 40px;
-  padding: 0;
-  border: none;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: transparent;
-  color: var(--md-sys-color-on-surface-variant);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.md3-code-icon-btn--sm {
-  min-width: 36px;
-  min-height: 36px;
-}
-
-.md3-code-icon-btn:hover:not(:disabled) {
-  background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-code-tonal-btn:hover:not(:disabled),
-.md3-code-outlined-btn:hover:not(:disabled),
-.md3-code-filled-btn:hover:not(:disabled),
-.md3-code-danger-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-
-.md3-code-tonal-btn:disabled,
-.md3-code-outlined-btn:disabled,
-.md3-code-filled-btn:disabled,
-.md3-code-danger-btn:disabled,
-.md3-code-icon-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* Find & Replace Bar */
-.md3-code-findbar {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px;
-  background: var(--md-sys-color-surface-container);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-code-find-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.md3-code-find-field {
-  flex: 1 1 180px;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.md3-code-input {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-md);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-on-surface);
-  font-size: 12.5px;
-  outline: none;
-}
-
-.md3-code-input:focus {
-  border-color: var(--md-sys-color-primary);
-}
-
-.md3-code-chip {
-  min-height: 34px;
-  padding: 0 10px;
-  border-radius: var(--md-sys-shape-corner-full);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 11.5px;
-  font-weight: 700;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.md3-code-chip.is-active {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  border-color: var(--md-sys-color-primary);
-}
-
-.md3-code-find-nav,
-.md3-code-find-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.md3-code-match-count {
-  min-width: 52px;
-  text-align: center;
-  font-size: 11.5px;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.md3-code-match-count.is-error {
-  color: var(--md-sys-color-error);
-}
-
-/* Banners */
-.md3-code-banner {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  font-size: 12.5px;
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-
-.md3-code-banner--warn {
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-}
-
-.md3-code-banner--error {
-  background: var(--md-sys-color-error-container);
-  color: var(--md-sys-color-on-error-container);
-}
-
-.md3-code-banner-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Body */
-.md3-code-body {
-  flex: 1 1 0;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--md-sys-color-surface-container-lowest);
-}
-
-.md3-code-state {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 24px;
-  color: var(--md-sys-color-on-surface-variant);
-  text-align: center;
-}
-
-.md3-code-state--error {
-  color: var(--md-sys-color-error);
-}
-
-.md3-code-spinner {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 2.5px solid var(--md-sys-color-outline-variant);
-  border-top-color: var(--md-sys-color-primary);
-  animation: md3-code-spin 0.8s linear infinite;
-}
-
-@keyframes md3-code-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* Binary fallback */
-.md3-code-binary-wrap {
-  flex: 1 1 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  overflow-y: auto;
-}
-
-.md3-code-binary-card {
-  width: 100%;
-  max-width: 520px;
-  padding: 20px;
-  border-radius: var(--md-sys-shape-corner-xl);
-  background: var(--md-sys-color-surface-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-1);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.md3-code-binary-badge {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.md3-code-binary-heading {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--md-sys-color-on-surface);
-  word-break: break-word;
-}
-
-.md3-code-binary-desc {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.md3-code-binary-meta {
-  padding: 12px;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: var(--md-sys-color-surface-container-lowest);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
-  word-break: break-all;
-}
-
-.md3-code-binary-meta strong {
-  color: var(--md-sys-color-on-surface);
-}
-
-.md3-code-binary-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-/* Editor Surface (Synced Gutter + Textarea) */
-.md3-code-editor-surface {
-  flex: 1 1 0;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  overflow: hidden;
-}
-
-.md3-code-gutter {
-  flex-shrink: 0;
-  min-width: 44px;
-  padding: 12px 8px 12px 6px;
-  background: var(--md-sys-color-surface-container-low);
-  border-right: 1px solid var(--md-sys-color-outline-variant);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 12px;
-  line-height: 20px;
-  text-align: right;
-  user-select: none;
-  overflow: hidden;
-}
-
-.md3-code-gutter-line {
-  height: 20px;
-  opacity: 0.65;
-}
-
-.md3-code-gutter-line.is-current {
-  opacity: 1;
-  font-weight: 700;
-  color: var(--md-sys-color-primary);
-}
-
-.md3-code-textarea {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  padding: 12px 12px;
-  margin: 0;
-  border: none;
-  outline: none;
-  resize: none;
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-on-surface);
-  font-size: 13px;
-  line-height: 20px;
-  white-space: pre;
-  overflow: auto;
-  tab-size: 2;
-}
-
-/* Syntax-Highlighted Read-Only Preview */
-.md3-code-preview-surface {
-  flex: 1 1 0;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.md3-code-preview-banner {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  background: var(--md-sys-color-surface-container-low);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.md3-code-preview-scroll {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: auto;
-  padding: 8px 0;
-}
-
-.md3-code-preview-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.md3-code-preview-ln {
-  width: 44px;
-  padding: 0 8px 0 6px;
-  text-align: right;
-  vertical-align: top;
-  user-select: none;
-  color: var(--md-sys-color-on-surface-variant);
-  opacity: 0.65;
-  border-right: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-low);
-}
-
-.md3-code-preview-code {
-  padding: 0 12px;
-  white-space: pre;
-  color: var(--md-sys-color-on-surface);
-}
-
-/* Theme-safe MD3 syntax tokens (works in both Light & Dark Material You themes) */
-.md3-code-tok--keyword {
-  color: var(--md-sys-color-primary);
-  font-weight: 600;
-}
-
-.md3-code-tok--directive {
-  color: var(--md-sys-color-primary);
-  font-weight: 700;
-}
-
-.md3-code-tok--opcode {
-  color: var(--md-sys-color-tertiary);
-  font-weight: 600;
-}
-
-.md3-code-tok--tag {
-  color: var(--md-sys-color-primary);
-  font-weight: 600;
-}
-
-.md3-code-tok--attr {
-  color: var(--md-sys-color-tertiary);
-}
-
-.md3-code-tok--type {
-  color: var(--md-sys-color-secondary);
-  font-weight: 600;
-}
-
-.md3-code-tok--string {
-  color: var(--md-ext-color-success);
-}
-
-.md3-code-tok--number {
-  color: var(--md-ext-color-warning);
-}
-
-.md3-code-tok--comment {
-  color: var(--md-sys-color-on-surface-variant);
-  opacity: 0.7;
-  font-style: italic;
-}
-
-.md3-code-mark {
-  background: var(--md-sys-color-tertiary-container);
-  color: var(--md-sys-color-on-tertiary-container);
-  border-radius: 3px;
-  padding: 0 1px;
-}
-
-.md3-code-mark--active {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-
-/* Status Bar */
-.md3-code-statusbar {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-  padding: 7px 12px;
-  background: var(--md-sys-color-surface-container);
-  border-top: 1px solid var(--md-sys-color-outline-variant);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 11px;
-}
-
-.md3-code-status-group {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-@media (max-width: 680px) {
-  .md3-code-header {
-    padding: 6px 8px 6px 12px;
-    gap: 6px;
-  }
-
-  .md3-code-avatar {
-    width: 34px;
-    height: 34px;
-  }
-
-  .md3-code-icon-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .md3-code-toolbar {
-    padding: 6px 10px;
-    gap: 6px;
-  }
-
-  .md3-code-select {
-    height: 38px;
-    font-size: 11.5px;
-    padding: 0 8px;
-  }
-
-  .md3-code-tonal-btn,
-  .md3-code-outlined-btn,
-  .md3-code-filled-btn,
-  .md3-code-danger-btn {
-    min-height: 38px;
-    padding: 0 11px;
-    font-size: 12px;
-  }
-
-  .md3-code-group-icon-btn {
-    min-width: 38px;
-    min-height: 36px;
-  }
-
-  .md3-code-input {
-    height: 40px;
-  }
-
-  .md3-code-chip {
-    min-height: 38px;
-  }
-}
-
-@media (max-width: 440px) {
-  .md3-code-hide-xs {
-    display: none;
-  }
-
-  .md3-code-pill--clean {
-    display: none;
-  }
-}
-`;
 
 export default CodeEditorModal;

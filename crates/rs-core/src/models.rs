@@ -367,6 +367,8 @@ pub struct NetConnectionConfig {
     pub password: Option<String>,
     #[serde(default)]
     pub base_path: String,
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -375,6 +377,10 @@ pub struct WifiShareStatus {
     pub port: Option<u16>,
     pub urls: Vec<String>,
     pub shared_dir: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default)]
+    pub auth_username: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

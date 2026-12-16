@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rs_core::{
     ApiError, ApkEditMetaRequest, ApkInfo, ApkSignResult, ArchiveFormat, ArscStringEntry,
     ArscUpdateItem, BatchRenamePreviewItem, BatchRenameRule, BookmarkPath, CoreError,
@@ -9,30 +11,69 @@ use rs_core::{
 };
 use tauri::Manager;
 
+const MAX_CONCURRENT_BLOCKING_TASKS: usize = 32;
+const MAX_TEXT_READ_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MEDIA_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
+const MAX_HEX_CHUNK_LEN: usize = 65_536;
+const MAX_HEX_SEARCH_HITS: usize = 10_000;
+const MAX_SQLITE_QUERY_LIMIT: usize = 10_000;
+const MAX_STORAGE_TOP_N: usize = 1_000;
+const MAX_SEARCH_RESULTS: usize = 10_000;
+
+static ACTIVE_BLOCKING_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+struct BlockingSlotGuard;
+
+impl BlockingSlotGuard {
+    fn try_acquire() -> Option<Self> {
+        let mut current = ACTIVE_BLOCKING_TASKS.load(Ordering::Acquire);
+        while current < MAX_CONCURRENT_BLOCKING_TASKS {
+            match ACTIVE_BLOCKING_TASKS.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(actual) => current = actual,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for BlockingSlotGuard {
+    fn drop(&mut self) {
+        ACTIVE_BLOCKING_TASKS.fetch_sub(1, Ordering::Release);
+    }
+}
+
 async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, CoreError> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|err| ApiError {
-            code: "io_error".to_string(),
-            message: format!("Background task failed: {err}"),
-        })?
-        .map_err(ApiError::from)
+    let guard = BlockingSlotGuard::try_acquire().ok_or_else(|| ApiError {
+        code: "busy".to_string(),
+        message: "Too many concurrent background operations; please retry".to_string(),
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        f()
+    })
+    .await
+    .map_err(|_| ApiError {
+        code: "io_error".to_string(),
+        message: "Internal background task failed".to_string(),
+    })?
+    .map_err(ApiError::from)
 }
 
 // --- VFS & Archive Commands ---
 
 #[tauri::command(rename_all = "snake_case")]
 async fn get_bookmarks() -> Result<Vec<BookmarkPath>, ApiError> {
-    tauri::async_runtime::spawn_blocking(rs_core::default_bookmarks)
-        .await
-        .map_err(|err| ApiError {
-            code: "io_error".to_string(),
-            message: format!("Background task failed: {err}"),
-        })
+    run_blocking(|| Ok(rs_core::default_bookmarks())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -89,7 +130,8 @@ async fn rename_entry(path: String, new_name: String) -> Result<FileEntry, ApiEr
 
 #[tauri::command(rename_all = "snake_case")]
 async fn read_text_file(path: String, max_bytes: Option<usize>) -> Result<TextDocument, ApiError> {
-    run_blocking(move || rs_core::read_text_file(&path, max_bytes)).await
+    let clamped_max = max_bytes.map(|n| n.min(MAX_TEXT_READ_BYTES));
+    run_blocking(move || rs_core::read_text_file(&path, clamped_max)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -155,6 +197,8 @@ async fn create_symlink(target_path: String, link_path: String) -> Result<FileEn
 
 #[tauri::command(rename_all = "snake_case")]
 async fn search_entries(query: SearchQuery) -> Result<Vec<SearchHit>, ApiError> {
+    let mut query = query;
+    query.max_results = query.max_results.map(|n| n.min(MAX_SEARCH_RESULTS));
     run_blocking(move || rs_core::search_entries(&query)).await
 }
 
@@ -336,7 +380,8 @@ async fn write_encoded_text(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn read_hex_chunk(path: String, offset: u64, length: usize) -> Result<HexChunk, ApiError> {
-    run_blocking(move || rs_core::read_hex_chunk(&path, offset, length)).await
+    let clamped_len = length.clamp(1, MAX_HEX_CHUNK_LEN);
+    run_blocking(move || rs_core::read_hex_chunk(&path, offset, clamped_len)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -351,8 +396,11 @@ async fn search_hex_bytes(
     is_hex: bool,
     max_hits: usize,
 ) -> Result<Vec<u64>, ApiError> {
-    run_blocking(move || rs_core::search_hex_bytes(&path, &pattern_hex_or_ascii, is_hex, max_hits))
-        .await
+    let clamped_hits = max_hits.min(MAX_HEX_SEARCH_HITS);
+    run_blocking(move || {
+        rs_core::search_hex_bytes(&path, &pattern_hex_or_ascii, is_hex, clamped_hits)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -360,7 +408,8 @@ async fn read_media_preview(
     path: String,
     max_bytes: Option<usize>,
 ) -> Result<MediaPreview, ApiError> {
-    run_blocking(move || rs_core::read_media_preview(&path, max_bytes)).await
+    let clamped_max = max_bytes.map(|n| n.min(MAX_MEDIA_PREVIEW_BYTES));
+    run_blocking(move || rs_core::read_media_preview(&path, clamped_max)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -375,7 +424,9 @@ async fn query_sqlite_table(
     offset: usize,
     limit: usize,
 ) -> Result<SqliteTablePage, ApiError> {
-    run_blocking(move || rs_core::query_sqlite_table(&path, &table_name, offset, limit)).await
+    let clamped_limit = limit.min(MAX_SQLITE_QUERY_LIMIT);
+    run_blocking(move || rs_core::query_sqlite_table(&path, &table_name, offset, clamped_limit))
+        .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -451,7 +502,8 @@ async fn run_shell_command(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn analyze_storage(path: String, top_n: Option<usize>) -> Result<StorageAnalysis, ApiError> {
-    run_blocking(move || rs_core::analyze_storage(&path, top_n)).await
+    let clamped_top_n = top_n.map(|n| n.min(MAX_STORAGE_TOP_N));
+    run_blocking(move || rs_core::analyze_storage(&path, clamped_top_n)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -527,14 +579,50 @@ async fn transform_text(input: String, operation: String) -> Result<TextTransfor
     run_blocking(move || rs_core::transform_text(&input, &operation)).await
 }
 
+fn is_allowed_navigation_url(url: &tauri::Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+
+    let scheme = url.scheme();
+    let host = url.host_str();
+    let port = url.port();
+
+    let is_prod_origin = matches!(
+        (scheme, host, port),
+        ("tauri", Some("localhost"), None)
+            | ("http", Some("tauri.localhost"), None)
+            | ("https", Some("tauri.localhost"), None)
+    );
+    if is_prod_origin {
+        return true;
+    }
+
+    #[cfg(debug_assertions)]
+    if matches!(
+        (scheme, host, port),
+        ("http", Some("localhost" | "127.0.0.1"), Some(5173))
+    ) {
+        return true;
+    }
+
+    false
+}
+
+fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("rs-nav-guard")
+        .on_navigation(|_webview, url| is_allowed_navigation_url(url))
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(navigation_guard_plugin())
         .setup(|app| {
-            if let Ok(app_dir) = app.path().app_data_dir() {
-                let _ = std::fs::create_dir_all(&app_dir);
-                std::env::set_var("RS_MANAGER_DATA_DIR", &app_dir);
-            }
+            let app_dir = app.path().app_data_dir()?;
+            rs_core::security::ensure_private_dir(&app_dir)?;
+            rs_core::set_app_data_dir(app_dir);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -58,7 +58,7 @@ RS Manager combines side-by-side dual-pane filesystem navigation, archive virtua
 - **Pure-Rust SQLite3 Inspector**: Direct B-tree file reader for inspecting schemas, tables, and paginated rows without `libsqlite3` C dependencies.
 - **Media & Font Previewer**: Built-in viewer for images, audio, video, and font files (`.ttf`, `.otf`, `.woff`, `.woff2`).
 - **Developer Toolbox**: Offline text/encoding/hash utility supporting Base64, HEX, URL encoding/decoding, `MD5`, `SHA-1`, `SHA-256`, `CRC32`, JSON pretty-print/minify, Unicode escape/unescape, and Unix timestamp decoding.
-- **Network, Wi-Fi Transfer & Shell**: Saved WebDAV and FTP connections mounted under `net://`, built-in local Wi-Fi HTTP file transfer server, and an interactive shell command runner with Normal, Shizuku, and Root (`su`) modes.
+- **Network, Wi-Fi Transfer & Shell**: Saved WebDAV and FTP connections mounted under `net://`, built-in LAN Wi-Fi HTTP file transfer server protected by a per-session authentication PIN/token (`rsmanager`), and an interactive shell command runner with Normal, Shizuku, and Root (`su`) modes.
 
 ### Privileged Access
 
@@ -73,17 +73,19 @@ RS Manager combines side-by-side dual-pane filesystem navigation, archive virtua
 ```text
 RS-Manager/
 ├── Cargo.toml                      # Root Cargo workspace (rs-core, rs-preview; excludes rs-tauri)
+├── SECURITY.md                     # Security policy, threat model, and release verification guide
 ├── crates/
-│   ├── rs-core/                    # Pure-Rust core library (vfs, apk, editors, models, error)
+│   ├── rs-core/                    # Pure-Rust core library (vfs, apk, editors, security, models, error)
 │   ├── rs-preview/                 # Axum HTTP server exposing POST /api/<cmd> and serving ui/dist
 │   └── rs-tauri/                   # Tauri v2 host (dev.rsmanager.app) for Android and desktop
 ├── ui/                             # Material Design 3 frontend (React 19, TypeScript, Vite)
 ├── scripts/
 │   ├── init-android.sh             # Idempotent Tauri Android init, manifest/Gradle/MainActivity patcher
 │   └── visual_audit.py             # Playwright mobile/desktop visual and layout assertion suite
+├── tests/security_e2e/             # Standalone Python security E2E regression test suite
 ├── docs/                           # Detailed technical documentation
 └── .github/workflows/
-    └── android-apk.yml             # CI workflow building, signing, and publishing arm64-v8a APK
+    └── android-apk.yml             # SHA-pinned CI workflow building, signing, and publishing arm64-v8a APK + SHA256SUMS.txt
 ```
 
 - `crates/rs-tauri` is excluded from the root Cargo workspace (`exclude = ["crates/rs-tauri"]`) so `cargo test --workspace` and `rs-preview` build on headless systems without desktop WebKit/GTK development headers.
@@ -120,28 +122,27 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p rs-preview
 ```
 
-By default, `rs-preview` binds to `0.0.0.0:3000` and serves `ui/dist/`. Override with `PORT=8080` or `RS_MANAGER_UI_DIST=/path/to/dist`.
+By default, `rs-preview` binds strictly to loopback **`127.0.0.1:3000`** with a per-boot CSPRNG authentication token injected into `index.html` and serves `ui/dist/`. Override port or UI path with `PORT=8080` or `RS_MANAGER_UI_DIST=/path/to/dist`. Non-loopback binding requires explicit opt-in via `RS_PREVIEW_HOST`, `RS_PREVIEW_ALLOW_REMOTE=1`, and a non-empty `RS_PREVIEW_TOKEN` (remote shell/privilege endpoints remain disabled unless `RS_PREVIEW_ENABLE_SHELL=1` is also set).
 
 ### Visual Layout Audit (Playwright)
 
-With `rs-preview` running on `http://localhost:3000`:
+With `rs-preview` running on `http://127.0.0.1:3000`:
 
 ```bash
 python3 scripts/visual_audit.py \
-  --url http://localhost:3000 \
-  --out-dir /tmp/rs-visual-audit \
+  --url http://127.0.0.1:3000 \
   --strict
 ```
 
-The auditor captures 2x DPR screenshots across mobile portrait (`390x844`, `412x915` dark/light), navigation drawer, context bottom sheet, contextual selection bar, landscape (`844x390`), and desktop (`1280x800`), asserting zero console/page errors, zero horizontal overflow, 50/50 split geometry, and zero bottom-bar overlaps.
+When `--out-dir` is omitted, the script creates a private `0700` temporary output directory via `mkdtemp`. It captures 2x DPR screenshots across mobile portrait (`390x844`, `412x915` dark/light), navigation drawer, context bottom sheet, contextual selection bar, landscape (`844x390`), and desktop (`1280x800`), asserting zero console/page errors, zero horizontal overflow, 50/50 split geometry, and zero bottom-bar overlaps.
 
 ### Building a Signed Release Android APK
 
-Requires **Java 21**, **Android SDK** (platforms `android-35` / `android-36`, `build-tools;35.0.0`), **Android NDK 27+**, the `aarch64-linux-android` Rust target, and **Tauri CLI v2** (`@tauri-apps/cli@^2`):
+Requires **Java 21**, **Android SDK** (platforms `android-35` / `android-36`, `build-tools;35.0.0`), **Android NDK 27+**, the `aarch64-linux-android` Rust target, and **Tauri CLI v2** (`@tauri-apps/cli@2.13.1`):
 
 ```bash
 rustup target add aarch64-linux-android
-npm install -g @tauri-apps/cli@^2
+npm install -g @tauri-apps/cli@2.13.1
 
 # 1. Build frontend
 cd ui && npm ci && npm run build && cd ..
@@ -151,12 +152,12 @@ cd ui && npm ci && npm run build && cd ..
 
 # 3. Build Release APK for arm64-v8a
 cd crates/rs-tauri
-tauri android build --apk --target aarch64
+tauri android build --apk --target aarch64 -- --locked
 ```
 
-Then run `zipalign -f -p 4` and `apksigner sign --v1-signing-enabled true --v2-signing-enabled true` on the generated release APK.
+Then run `zipalign -f -p 4` and `apksigner sign --v1-signing-enabled true --v2-signing-enabled true` (passing keystore passwords via `env:` variables) on the generated release APK.
 
-**Prebuilt CI Releases:** Pushes to `main` and manual runs of [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) automatically build, align, sign, verify, and publish `rs-manager-v0.1.0-arm64.apk` to the rolling [`latest-apk`](https://github.com/Faird1/RS-Manager/releases/tag/latest-apk) GitHub Release.
+**Prebuilt CI Releases & Verification:** Pushes to `main` and manual runs of [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) automatically build, align, sign, verify, and publish `rs-manager-v0.1.0-arm64.apk` and `SHA256SUMS.txt` (along with the signing certificate SHA-256 digest and signing mode) to the rolling [`latest-apk`](https://github.com/Faird1/RS-Manager/releases/tag/latest-apk) GitHub Release. Verify downloads with `sha256sum -c SHA256SUMS.txt` and `apksigner verify --print-certs rs-manager-v0.1.0-arm64.apk`.
 
 See [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) for complete SDK/NDK configuration, signing secret setup, and troubleshooting.
 
@@ -167,11 +168,11 @@ See [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) for complete SDK/NDK configur
 | Permission / Component | Purpose |
 | :--- | :--- |
 | `MANAGE_EXTERNAL_STORAGE` | Full read/write access to shared internal storage (`/storage/emulated/0`) on Android 11+ (API 30+). |
-| `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` | External storage access on Android 10 (API 29) and earlier. |
+| `READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`) / `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="29"`) | Scoped legacy external storage access on older Android releases. |
 | `REQUEST_INSTALL_PACKAGES` | Invoking the Android package installer for local, modified, or merged `.apk` files. |
 | `QUERY_ALL_PACKAGES` | Listing installed applications via `PackageManager` for inspection and APK extraction on Android 11+. |
 | `INTERNET` / `ACCESS_WIFI_STATE` | WebDAV/FTP remote clients and the local Wi-Fi HTTP transfer server. |
-| `androidx.core.content.FileProvider` | Secure `content://` URI sharing for "Open With", system share sheets, and APK install intents. |
+| `androidx.core.content.FileProvider` | Scoped `content://` URI sharing limited to external storage and temporary `cache/shared/` staging (app private data directory is blocked) for "Open With", system share sheets, and APK install intents. |
 | `rikka.shizuku.ShizukuProvider` | Binder IPC endpoint (`INTERACT_ACROSS_USERS_FULL`) for Shizuku API `13.1.5` authorization and non-root elevated commands. |
 
 To enable Shizuku support on Android, install and start the [Shizuku](https://shizuku.rikka.app/) service (via Wireless Debugging or ADB), then open **Settings → Privileged Access** inside RS Manager and grant Shizuku permission.
@@ -180,6 +181,7 @@ To enable Shizuku support on Android, install and start the [Shizuku](https://sh
 
 ## Documentation
 
+- [Security Policy & Threat Model](SECURITY.md) — Vulnerability reporting, security boundaries (`rs-preview`, Wi-Fi Share, keystores, Android WebView/FileProvider), pure-Rust supply chain, and APK verification.
 - [Architecture Overview](docs/ARCHITECTURE.md) — Workspace layout, VFS path routing, pure-Rust invariants, and Android WebView bridge.
 - [APK Toolkit Reference](docs/APK_TOOLKIT.md) — Technical details of AXML, ARSC, DEX/Smali, zipalign, APK v1/v2 signing, and keystore storage.
 - [Android Build & Release Guide](docs/ANDROID_BUILD.md) — Local SDK/NDK setup, `init-android.sh` patches, release signing, and GitHub Actions CI.

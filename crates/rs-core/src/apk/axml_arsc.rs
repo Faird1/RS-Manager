@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use der::Decode;
 use sha1::Sha1;
@@ -17,6 +17,16 @@ use crate::models::{
     ApkCertInfo, ApkEditMetaRequest, ApkInfo, ApkSignResult, ArscStringEntry, ArscUpdateItem,
     FileEntry,
 };
+use crate::security;
+
+const MAX_XML_DEPTH: usize = 256;
+const MAX_AXML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ARSC_BYTES: usize = 64 * 1024 * 1024;
+const MAX_APK_ZIP_ENTRIES: usize = 100_000;
+const MAX_V1_CERT_ENTRY_BYTES: usize = 256 * 1024;
+const MAX_DER_FALLBACK_ATTEMPTS: usize = 64;
+const MAX_PREALLOC_ITEMS: usize = 4096;
+const TEMP_WRITE_ATTEMPTS: usize = 16;
 
 // --- Android Binary Resource Constants (ResourceTypes.h) ---
 
@@ -350,13 +360,18 @@ impl ResStringPool {
                 "Expected RES_STRING_POOL_TYPE (0x0001), got 0x{chunk_type:04x}"
             )));
         }
-        let header_size = read_u16(chunk, 2)? as usize;
-        let chunk_size = (read_u32(chunk, 4)? as usize).min(chunk.len());
-        let string_count = read_u32(chunk, 8)? as usize;
+        let header_size = usize::from(read_u16(chunk, 2)?);
+        let chunk_size = usize::try_from(read_u32(chunk, 4)?)
+            .map_err(|_| CoreError::InvalidInput("String pool chunk_size exceeds usize".to_string()))?
+            .min(chunk.len());
+        let string_count = usize::try_from(read_u32(chunk, 8)?)
+            .map_err(|_| CoreError::InvalidInput("String pool string_count exceeds usize".to_string()))?;
         let style_count = read_u32(chunk, 12)?;
         let flags = read_u32(chunk, 16)?;
-        let strings_start = read_u32(chunk, 20)? as usize;
-        let styles_start = read_u32(chunk, 24)? as usize;
+        let strings_start = usize::try_from(read_u32(chunk, 20)?)
+            .map_err(|_| CoreError::InvalidInput("String pool strings_start exceeds usize".to_string()))?;
+        let styles_start = usize::try_from(read_u32(chunk, 24)?)
+            .map_err(|_| CoreError::InvalidInput("String pool styles_start exceeds usize".to_string()))?;
 
         if header_size < 28 || header_size > chunk_size {
             return Err(CoreError::InvalidInput(format!(
@@ -364,8 +379,11 @@ impl ResStringPool {
             )));
         }
 
+        let string_table_bytes = string_count
+            .checked_mul(4)
+            .ok_or_else(|| CoreError::InvalidInput("String offset table overflow".to_string()))?;
         let offsets_end = header_size
-            .checked_add(string_count.saturating_mul(4))
+            .checked_add(string_table_bytes)
             .ok_or_else(|| CoreError::InvalidInput("String offset table overflow".to_string()))?;
         if offsets_end > chunk_size {
             return Err(CoreError::InvalidInput(
@@ -373,24 +391,37 @@ impl ResStringPool {
             ));
         }
 
-        let mut string_offsets = Vec::with_capacity(string_count);
-        for i in 0..string_count {
-            string_offsets.push(read_u32(chunk, header_size + i * 4)? as usize);
+        let style_count_usize = usize::try_from(style_count)
+            .map_err(|_| CoreError::InvalidInput("String pool style_count exceeds usize".to_string()))?;
+        let style_table_bytes = style_count_usize
+            .checked_mul(4)
+            .ok_or_else(|| CoreError::InvalidInput("Style offset table overflow".to_string()))?;
+        let style_offsets_end = offsets_end
+            .checked_add(style_table_bytes)
+            .ok_or_else(|| CoreError::InvalidInput("Style offset table overflow".to_string()))?;
+        if style_count_usize > 0 && style_offsets_end > chunk_size {
+            return Err(CoreError::InvalidInput(
+                "String pool style offset table exceeds chunk bounds".to_string(),
+            ));
         }
 
-        let style_count_usize = style_count as usize;
-        let style_offsets_end = offsets_end
-            .checked_add(style_count_usize.saturating_mul(4))
-            .ok_or_else(|| CoreError::InvalidInput("Style offset table overflow".to_string()))?;
-        let mut style_offsets = Vec::with_capacity(style_count_usize);
-        if style_count_usize > 0 && style_offsets_end <= chunk_size {
+        let mut string_offsets = Vec::with_capacity(string_count.min(MAX_PREALLOC_ITEMS));
+        for i in 0..string_count {
+            let off_pos = header_size + i * 4;
+            let rel_off = usize::try_from(read_u32(chunk, off_pos)?)
+                .map_err(|_| CoreError::InvalidInput("String entry offset exceeds usize".to_string()))?;
+            string_offsets.push(rel_off);
+        }
+
+        let mut style_offsets = Vec::with_capacity(style_count_usize.min(MAX_PREALLOC_ITEMS));
+        if style_count_usize > 0 {
             for i in 0..style_count_usize {
                 style_offsets.push(read_u32(chunk, offsets_end + i * 4)?);
             }
         }
 
         let is_utf8 = (flags & UTF8_FLAG) != 0;
-        let mut strings = Vec::with_capacity(string_count);
+        let mut strings = Vec::with_capacity(string_count.min(MAX_PREALLOC_ITEMS));
 
         for rel_off in string_offsets {
             let pos = strings_start
@@ -671,6 +702,9 @@ impl XmlElement {
     }
 
     fn render(&self, indent: usize, out: &mut String) {
+        if indent > MAX_XML_DEPTH {
+            return;
+        }
         let pad = "  ".repeat(indent);
         let tag = self.full_name();
         let _ = write!(out, "{pad}<{tag}");
@@ -866,7 +900,7 @@ impl<'a> XmlParser<'a> {
                 "Expected root XML element starting with '<'".to_string(),
             ));
         }
-        self.parse_element()
+        self.parse_element(0)
     }
 
     fn read_name(&mut self) -> Result<&'a str, CoreError> {
@@ -893,7 +927,12 @@ impl<'a> XmlParser<'a> {
         }
     }
 
-    fn parse_element(&mut self) -> Result<XmlElement, CoreError> {
+    fn parse_element(&mut self, depth: usize) -> Result<XmlElement, CoreError> {
+        if depth >= MAX_XML_DEPTH {
+            return Err(CoreError::InvalidInput(format!(
+                "XML element nesting exceeds maximum depth ({MAX_XML_DEPTH})"
+            )));
+        }
         if !self.remaining().starts_with('<') {
             return Err(CoreError::InvalidInput(format!(
                 "Expected '<' at offset {}",
@@ -1027,7 +1066,7 @@ impl<'a> XmlParser<'a> {
                         ));
                     }
                 } else if rem.starts_with('<') {
-                    let child = self.parse_element()?;
+                    let child = self.parse_element(depth + 1)?;
                     children.push(XmlChild::Element(child));
                 } else {
                     let next_lt = rem.find('<').unwrap_or(rem.len());
@@ -1184,8 +1223,10 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
             "Not a valid binary Android XML: expected 0x0003, got 0x{root_type:04x}"
         )));
     }
-    let root_header_size = read_u16(data, 2)? as usize;
-    let root_size = (read_u32(data, 4)? as usize).min(data.len());
+    let root_header_size = usize::from(read_u16(data, 2)?);
+    let root_size = usize::try_from(read_u32(data, 4)?)
+        .map_err(|_| CoreError::InvalidInput("AXML root_size exceeds usize".to_string()))?
+        .min(data.len());
     if root_header_size < 8 || root_header_size > root_size {
         return Err(CoreError::InvalidInput(format!(
             "Invalid AXML root header size: {root_header_size}"
@@ -1200,14 +1241,18 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
     let mut root_elem: Option<XmlElement> = None;
 
     let mut offset = root_header_size;
-    while offset + 8 <= root_size {
+    while offset.checked_add(8).is_some_and(|end| end <= root_size) {
         let chunk_type = read_u16(data, offset)?;
-        let chunk_header_size = read_u16(data, offset + 2)? as usize;
-        let chunk_size = read_u32(data, offset + 4)? as usize;
-        if chunk_size < 8 || offset + chunk_size > root_size {
+        let chunk_header_size = usize::from(read_u16(data, offset + 2)?);
+        let chunk_size = usize::try_from(read_u32(data, offset + 4)?)
+            .map_err(|_| CoreError::InvalidInput("AXML chunk_size exceeds usize".to_string()))?;
+        let Some(chunk_end) = offset.checked_add(chunk_size) else {
+            break;
+        };
+        if chunk_size < 8 || chunk_end > root_size {
             break;
         }
-        let chunk = &data[offset..offset + chunk_size];
+        let chunk = &data[offset..chunk_end];
 
         match chunk_type {
             RES_STRING_POOL_TYPE => {
@@ -1216,14 +1261,17 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
             RES_XML_RESOURCE_MAP_TYPE => {
                 resource_map.clear();
                 let mut pos = chunk_header_size;
-                while pos + 4 <= chunk.len() {
+                while pos.checked_add(4).is_some_and(|end| end <= chunk.len()) {
                     resource_map.push(read_u32(chunk, pos)?);
                     pos += 4;
                 }
             }
             RES_XML_START_NAMESPACE_TYPE => {
                 if let Some(ref pool) = string_pool {
-                    if chunk_header_size + 8 <= chunk.len() {
+                    if chunk_header_size
+                        .checked_add(8)
+                        .is_some_and(|end| end <= chunk.len())
+                    {
                         let prefix_idx = read_i32(chunk, chunk_header_size)?;
                         let uri_idx = read_i32(chunk, chunk_header_size + 4)?;
                         let prefix = pool.get(prefix_idx).unwrap_or("").to_string();
@@ -1235,7 +1283,10 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
             }
             RES_XML_END_NAMESPACE_TYPE => {
                 if let Some(ref pool) = string_pool {
-                    if chunk_header_size + 8 <= chunk.len() {
+                    if chunk_header_size
+                        .checked_add(8)
+                        .is_some_and(|end| end <= chunk.len())
+                    {
                         let prefix_idx = read_i32(chunk, chunk_header_size)?;
                         let uri_idx = read_i32(chunk, chunk_header_size + 4)?;
                         let prefix = pool.get(prefix_idx).unwrap_or("");
@@ -1250,21 +1301,29 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
                 }
             }
             RES_XML_START_ELEMENT_TYPE => {
+                if elem_stack.len() >= MAX_XML_DEPTH {
+                    return Err(CoreError::InvalidInput(format!(
+                        "AXML element nesting exceeds maximum depth ({MAX_XML_DEPTH})"
+                    )));
+                }
                 let pool = string_pool.as_ref().ok_or_else(|| {
                     CoreError::InvalidInput(
                         "AXML START_ELEMENT encountered before string pool".to_string(),
                     )
                 })?;
-                if chunk_header_size + 20 > chunk.len() {
+                if chunk_header_size
+                    .checked_add(20)
+                    .is_none_or(|end| end > chunk.len())
+                {
                     return Err(CoreError::InvalidInput(
                         "Truncated AXML START_ELEMENT chunk".to_string(),
                     ));
                 }
                 let ns_idx = read_i32(chunk, chunk_header_size)?;
                 let name_idx = read_i32(chunk, chunk_header_size + 4)?;
-                let attr_start = read_u16(chunk, chunk_header_size + 8)? as usize;
-                let attr_size = read_u16(chunk, chunk_header_size + 10)? as usize;
-                let attr_count = read_u16(chunk, chunk_header_size + 12)? as usize;
+                let attr_start = usize::from(read_u16(chunk, chunk_header_size + 8)?);
+                let attr_size = usize::from(read_u16(chunk, chunk_header_size + 10)?);
+                let attr_count = usize::from(read_u16(chunk, chunk_header_size + 12)?);
 
                 let resolve_prefix = |uri_idx: i32, stack: &[(String, String)]| -> Option<String> {
                     if uri_idx < 0 {
@@ -1288,44 +1347,58 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
                 let elem_prefix = resolve_prefix(ns_idx, &ns_stack);
                 let elem_name = pool.get(name_idx).unwrap_or("unknown").to_string();
                 let mut namespaces = std::mem::take(&mut pending_ns);
-                let mut attributes = Vec::with_capacity(attr_count);
+                let mut attributes = Vec::with_capacity(attr_count.min(MAX_PREALLOC_ITEMS));
 
-                let attrs_base = chunk_header_size + attr_start;
-                for i in 0..attr_count {
-                    let a_off = attrs_base + i * attr_size;
-                    if a_off + 20 > chunk.len() {
-                        break;
-                    }
-                    let a_ns_idx = read_i32(chunk, a_off)?;
-                    let a_name_idx = read_i32(chunk, a_off + 4)?;
-                    let a_raw_idx = read_i32(chunk, a_off + 8)?;
-                    // a_off + 12..14 = value_size (8), a_off + 14 = res0
-                    let value_type = chunk[a_off + 15];
-                    let value_data = read_u32(chunk, a_off + 16)?;
-
-                    let a_prefix = resolve_prefix(a_ns_idx, &ns_stack);
-                    if a_prefix.as_deref() == Some("android")
-                        && !ns_stack.iter().any(|(_, u)| u == ANDROID_NS_URI)
-                        && !namespaces.iter().any(|(p, _)| p == "android")
-                    {
-                        namespaces.push(("android".to_string(), ANDROID_NS_URI.to_string()));
-                    }
-
-                    let mut a_name = pool.get(a_name_idx).unwrap_or("").to_string();
-                    if a_name.is_empty() && a_name_idx >= 0 {
-                        if let Some(&res_id) = resource_map.get(a_name_idx as usize) {
-                            a_name = lookup_android_attr_name(res_id)
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| format!("attr_0x{res_id:08x}"));
+                let attrs_base = chunk_header_size.checked_add(attr_start).ok_or_else(|| {
+                    CoreError::InvalidInput("AXML attribute offset overflow".to_string())
+                })?;
+                if attr_count > 0 && attr_size < 20 {
+                    return Err(CoreError::InvalidInput(format!(
+                        "Invalid AXML START_ELEMENT attribute size ({attr_size} < 20) for {attr_count} attributes"
+                    )));
+                }
+                if attr_size >= 20 {
+                    for i in 0..attr_count {
+                        let Some(a_off) = i
+                            .checked_mul(attr_size)
+                            .and_then(|delta| attrs_base.checked_add(delta))
+                        else {
+                            break;
+                        };
+                        if a_off.checked_add(20).is_none_or(|end| end > chunk.len()) {
+                            break;
                         }
-                    }
+                        let a_ns_idx = read_i32(chunk, a_off)?;
+                        let a_name_idx = read_i32(chunk, a_off + 4)?;
+                        let a_raw_idx = read_i32(chunk, a_off + 8)?;
+                        // a_off + 12..14 = value_size (8), a_off + 14 = res0
+                        let value_type = chunk[a_off + 15];
+                        let value_data = read_u32(chunk, a_off + 16)?;
 
-                    let a_value = decode_typed_value(value_type, value_data, a_raw_idx, pool);
-                    attributes.push(XmlAttr {
-                        prefix: a_prefix,
-                        name: a_name,
-                        value: a_value,
-                    });
+                        let a_prefix = resolve_prefix(a_ns_idx, &ns_stack);
+                        if a_prefix.as_deref() == Some("android")
+                            && !ns_stack.iter().any(|(_, u)| u == ANDROID_NS_URI)
+                            && !namespaces.iter().any(|(p, _)| p == "android")
+                        {
+                            namespaces.push(("android".to_string(), ANDROID_NS_URI.to_string()));
+                        }
+
+                        let mut a_name = pool.get(a_name_idx).unwrap_or("").to_string();
+                        if a_name.is_empty() && a_name_idx >= 0 {
+                            if let Some(&res_id) = resource_map.get(a_name_idx as usize) {
+                                a_name = lookup_android_attr_name(res_id)
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| format!("attr_0x{res_id:08x}"));
+                            }
+                        }
+
+                        let a_value = decode_typed_value(value_type, value_data, a_raw_idx, pool);
+                        attributes.push(XmlAttr {
+                            prefix: a_prefix,
+                            name: a_name,
+                            value: a_value,
+                        });
+                    }
                 }
 
                 elem_stack.push(XmlElement {
@@ -1338,7 +1411,10 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
             }
             RES_XML_CDATA_TYPE => {
                 if let Some(ref pool) = string_pool {
-                    if chunk_header_size + 4 <= chunk.len() {
+                    if chunk_header_size
+                        .checked_add(4)
+                        .is_some_and(|end| end <= chunk.len())
+                    {
                         let text_idx = read_i32(chunk, chunk_header_size)?;
                         if let Some(text) = pool.get(text_idx) {
                             if let Some(current) = elem_stack.last_mut() {
@@ -1360,7 +1436,7 @@ fn decode_axml_to_element(data: &[u8]) -> Result<XmlElement, CoreError> {
             _ => {}
         }
 
-        offset += chunk_size;
+        offset = chunk_end;
     }
 
     // Close any unclosed element gracefully if stream ended early.
@@ -1859,16 +1935,91 @@ pub fn encode_axml_bytes(xml_text: &str) -> Result<Vec<u8>, CoreError> {
     Ok(encode_axml_element(&root))
 }
 
+fn validate_apk_entry_name(raw: &str) -> Result<String, CoreError> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "APK entry_name cannot be empty".to_string(),
+        ));
+    }
+    if security::contains_control_chars(raw) {
+        return Err(CoreError::InvalidInput(format!(
+            "APK entry_name contains illegal control characters: {raw:?}"
+        )));
+    }
+    if raw.starts_with('/') || raw.contains('\\') {
+        return Err(CoreError::InvalidInput(format!(
+            "APK entry_name must be a relative forward-slash path: '{raw}'"
+        )));
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(CoreError::InvalidInput(format!(
+            "APK entry_name cannot contain a drive prefix: '{raw}'"
+        )));
+    }
+    let mut segments = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(CoreError::InvalidInput(format!(
+                "APK entry_name contains invalid path segment: '{raw}'"
+            )));
+        }
+        segments.push(seg);
+    }
+    if segments.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "APK entry_name cannot be empty".to_string(),
+        ));
+    }
+    Ok(segments.join("/"))
+}
+
+fn read_regular_file_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, CoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
+    let meta = fs::metadata(path).map_err(|e| io_err(e, path))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(CoreError::FileTooLarge {
+            size: meta.len(),
+            limit: max_bytes,
+        });
+    }
+    let file = File::open(path).map_err(|e| io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    security::read_limited(file, max_bytes)
+}
+
 /// Decompiles binary Android XML from either an archive VFS path
 /// (`"app.apk!/AndroidManifest.xml"`) or a standalone `.xml` file on disk.
 pub fn decompile_axml(path_or_vfs: &str) -> Result<String, CoreError> {
     if let Some((apk_path, raw_entry)) = path_or_vfs.split_once("!/") {
         let entry_name = raw_entry.trim_start_matches('/');
-        let data = read_zip_entry(Path::new(apk_path), entry_name)?;
+        let data = read_zip_entry_limited(Path::new(apk_path), entry_name, MAX_AXML_BYTES)?;
         decode_axml_bytes(&data)
     } else {
         let p = Path::new(path_or_vfs);
-        let data = fs::read(p).map_err(|e| io_err(e, p))?;
+        let data = read_regular_file_limited(p, MAX_AXML_BYTES)?;
         decode_axml_bytes(&data)
     }
 }
@@ -1879,22 +2030,53 @@ pub fn save_axml_in_apk(
     entry_name: &str,
     xml_text: &str,
 ) -> Result<FileEntry, CoreError> {
-    let normalized = entry_name.trim_start_matches('/');
-    if normalized.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "APK entry_name cannot be empty".to_string(),
-        ));
-    }
+    let normalized = validate_apk_entry_name(entry_name)?;
     let compiled = encode_axml_bytes(xml_text)?;
     let path = Path::new(apk_path);
-    rewrite_apk_zip(path, path, &[(normalized, &compiled, None)])?;
+    rewrite_apk_zip(path, path, &[(&normalized, &compiled, None)])?;
     file_entry_from_path(path)
 }
 
 // --- ZIP Helpers ---
 
-fn read_zip_entry(apk_path: &Path, entry_name: &str) -> Result<Vec<u8>, CoreError> {
+fn open_regular_apk_file(apk_path: &Path) -> Result<File, CoreError> {
+    if apk_path.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "APK path cannot be empty".to_string(),
+        ));
+    }
+    if apk_path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "APK path cannot contain null bytes".to_string(),
+        ));
+    }
+    let meta = fs::metadata(apk_path).map_err(|e| io_err(e, apk_path))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "APK path is not a regular file: {}",
+            apk_path.display()
+        )));
+    }
     let file = File::open(apk_path).map_err(|e| io_err(e, apk_path))?;
+    if !file
+        .metadata()
+        .map_err(|e| io_err(e, apk_path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "APK path is not a regular file: {}",
+            apk_path.display()
+        )));
+    }
+    Ok(file)
+}
+
+fn read_zip_entry_limited(
+    apk_path: &Path,
+    entry_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CoreError> {
+    let file = open_regular_apk_file(apk_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| CoreError::Archive(format!("Failed to open APK {}: {e}", apk_path.display())))?;
     let mut entry = archive.by_name(entry_name).map_err(|_| {
@@ -1903,9 +2085,66 @@ fn read_zip_entry(apk_path: &Path, entry_name: &str) -> Result<Vec<u8>, CoreErro
             apk_path.display()
         ))
     })?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
-    Ok(buf)
+    security::read_limited(&mut entry, max_bytes).map_err(|e| match e {
+        CoreError::Io(io_err) => CoreError::Archive(format!(
+            "Failed to decompress APK entry '{entry_name}': {io_err}"
+        )),
+        other => other,
+    })
+}
+
+struct AtomicTempGuard {
+    path: Option<PathBuf>,
+}
+
+impl AtomicTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for AtomicTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn check_apk_write_dest(dst_apk: &Path) -> Result<(), CoreError> {
+    if dst_apk.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "Destination APK path cannot be empty".to_string(),
+        ));
+    }
+    if dst_apk.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Destination APK path cannot contain null bytes".to_string(),
+        ));
+    }
+    match fs::symlink_metadata(dst_apk) {
+        Ok(lmeta) => {
+            if lmeta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to overwrite symbolic link: {}",
+                    dst_apk.display()
+                )));
+            }
+            if lmeta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Destination APK path is a directory: {}",
+                    dst_apk.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(e, dst_apk)),
+    }
 }
 
 fn rewrite_apk_zip(
@@ -1913,36 +2152,70 @@ fn rewrite_apk_zip(
     dst_apk: &Path,
     replacements: &[(&str, &[u8], Option<CompressionMethod>)],
 ) -> Result<(), CoreError> {
-    let src_file = File::open(src_apk).map_err(|e| io_err(e, src_apk))?;
+    let src_file = open_regular_apk_file(src_apk)?;
     let mut archive = ZipArchive::new(src_file)
         .map_err(|e| CoreError::Archive(format!("Failed to open APK {}: {e}", src_apk.display())))?;
+    if archive.len() > MAX_APK_ZIP_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "APK exceeds maximum entry limit ({MAX_APK_ZIP_ENTRIES})"
+        )));
+    }
+
+    if let Some(parent) = dst_apk.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| io_err(e, parent))?;
+        }
+    }
+    check_apk_write_dest(dst_apk)?;
 
     let parent = dst_apk
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path: PathBuf = parent.join(format!(
-        ".rs_apk_tmp_{}_{}.apk",
-        std::process::id(),
-        nanos
-    ));
 
-    let write_res = (|| -> Result<(), CoreError> {
-        let out_file = File::create(&tmp_path).map_err(|e| io_err(e, &tmp_path))?;
+    let mut created: Option<(File, PathBuf)> = None;
+    for _ in 0..TEMP_WRITE_ATTEMPTS {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".rs_apk_tmp_{}_{}.apk", std::process::id(), token));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(e, &candidate)),
+        }
+    }
+
+    let (out_file, tmp_path) = created.ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary APK file",
+        ))
+    })?;
+    let mut guard = AtomicTempGuard::new(tmp_path.clone());
+
+    {
         let mut writer = ZipWriter::new(out_file);
         let mut written_replacements = vec![false; replacements.len()];
 
         for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| CoreError::Archive(format!("ZIP read error at entry {i}: {e}")))?;
-            let name = entry.name().to_string();
-            let orig_method = entry.compression();
-            let unix_mode = entry.unix_mode();
+            let (name, orig_method, unix_mode, is_dir) = {
+                let entry = archive.by_index_raw(i).map_err(|e| {
+                    CoreError::Archive(format!("ZIP read error at entry {i}: {e}"))
+                })?;
+                let name = entry
+                    .name()
+                    .map_err(|e| {
+                        CoreError::Archive(format!("Invalid ZIP entry name at index {i}: {e}"))
+                    })?
+                    .into_owned();
+                (name, entry.compression(), entry.unix_mode(), entry.is_dir())
+            };
 
             if let Some(pos) = replacements.iter().position(|(r_name, _, _)| *r_name == name) {
                 let (_, new_bytes, forced_method) = replacements[pos];
@@ -1953,37 +2226,41 @@ fn rewrite_apk_zip(
                 };
                 let mut opts = SimpleFileOptions::default().compression_method(method);
                 if let Some(mode) = unix_mode {
-                    opts = opts.unix_permissions(mode);
+                    opts = opts.unix_permissions(mode & 0o777);
                 }
                 writer
                     .start_file(&name, opts)
                     .map_err(|e| CoreError::Archive(format!("ZIP write error for '{name}': {e}")))?;
                 writer.write_all(new_bytes)?;
                 written_replacements[pos] = true;
-            } else if entry.is_dir() {
-                let mut opts = SimpleFileOptions::default();
+            } else if !is_dir && name == "resources.arsc" && orig_method != CompressionMethod::Stored
+            {
+                let mut entry = archive.by_index(i).map_err(|e| {
+                    CoreError::Archive(format!("ZIP read error at entry {i}: {e}"))
+                })?;
+                let buf =
+                    security::read_limited(&mut entry, MAX_ARSC_BYTES).map_err(|e| match e {
+                        CoreError::Io(io_err) => CoreError::Archive(format!(
+                            "Failed to decompress resources.arsc: {io_err}"
+                        )),
+                        other => other,
+                    })?;
+                let mut opts =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
                 if let Some(mode) = unix_mode {
-                    opts = opts.unix_permissions(mode);
-                }
-                writer
-                    .add_directory(&name, opts)
-                    .map_err(|e| CoreError::Archive(format!("ZIP dir error for '{name}': {e}")))?;
-            } else {
-                let mut buf = Vec::with_capacity(entry.size() as usize);
-                entry.read_to_end(&mut buf)?;
-                let method = if name == "resources.arsc" {
-                    CompressionMethod::Stored
-                } else {
-                    orig_method
-                };
-                let mut opts = SimpleFileOptions::default().compression_method(method);
-                if let Some(mode) = unix_mode {
-                    opts = opts.unix_permissions(mode);
+                    opts = opts.unix_permissions(mode & 0o777);
                 }
                 writer
                     .start_file(&name, opts)
                     .map_err(|e| CoreError::Archive(format!("ZIP write error for '{name}': {e}")))?;
                 writer.write_all(&buf)?;
+            } else {
+                let raw_entry = archive.by_index_raw(i).map_err(|e| {
+                    CoreError::Archive(format!("ZIP read error at entry {i}: {e}"))
+                })?;
+                writer.raw_copy_file(raw_entry).map_err(|e| {
+                    CoreError::Archive(format!("ZIP copy error for '{name}': {e}"))
+                })?;
             }
         }
 
@@ -2002,23 +2279,23 @@ fn rewrite_apk_zip(
             }
         }
 
-        writer
+        let mut f = writer
             .finish()
             .map_err(|e| CoreError::Archive(format!("Failed to finalize APK ZIP: {e}")))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
+        f.flush()?;
     }
 
     // Drop reader handle before renaming over src_apk.
     drop(archive);
-    fs::rename(&tmp_path, dst_apk).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        io_err(e, dst_apk)
-    })?;
+    check_apk_write_dest(dst_apk)?;
+    #[cfg(windows)]
+    {
+        if fs::symlink_metadata(dst_apk).is_ok() {
+            fs::remove_file(dst_apk).map_err(|e| io_err(e, dst_apk))?;
+        }
+    }
+    fs::rename(&tmp_path, dst_apk).map_err(|e| io_err(e, dst_apk))?;
+    guard.disarm();
     Ok(())
 }
 
@@ -2204,11 +2481,20 @@ fn extract_cert_der_from_pkcs7(data: &[u8]) -> Option<Vec<u8>> {
     }
 
     // Fallback scan: look for embedded DER SEQUENCE that parses as an X.509 Certificate.
-    for i in 0..data.len().saturating_sub(32) {
-        if data[i] == 0x30 {
-            if let Some((_, _, _, end)) = read_der_tlv(data, i) {
-                if end - i >= 64 && Certificate::from_der(&data[i..end]).is_ok() {
-                    return Some(data[i..end].to_vec());
+    // Bounded to MAX_DER_FALLBACK_ATTEMPTS parses over at most MAX_V1_CERT_ENTRY_BYTES to prevent CPU DoS.
+    let bounded = &data[..data.len().min(MAX_V1_CERT_ENTRY_BYTES)];
+    let mut attempts = 0usize;
+    for i in 0..bounded.len().saturating_sub(32) {
+        if bounded[i] == 0x30 {
+            if let Some((_, _, _, end)) = read_der_tlv(bounded, i) {
+                if end - i >= 64 {
+                    attempts += 1;
+                    if attempts > MAX_DER_FALLBACK_ATTEMPTS {
+                        break;
+                    }
+                    if Certificate::from_der(&bounded[i..end]).is_ok() {
+                        return Some(bounded[i..end].to_vec());
+                    }
                 }
             }
         }
@@ -2219,33 +2505,36 @@ fn extract_cert_der_from_pkcs7(data: &[u8]) -> Option<Vec<u8>> {
 /// Extracts the first X.509 DER certificate from an APK Signature Scheme v2/v3 value block.
 fn extract_cert_der_from_v2_block(block: &[u8]) -> Option<Vec<u8>> {
     // signers: uint32 len + signer...
-    let signers_len = read_u32(block, 0).ok()? as usize;
-    if 4 + signers_len > block.len() || signers_len < 4 {
+    let signers_len = usize::try_from(read_u32(block, 0).ok()?).ok()?;
+    if signers_len < 4 || 4usize.checked_add(signers_len)? > block.len() {
         return None;
     }
-    let signer_len = read_u32(block, 4).ok()? as usize;
-    if 8 + signer_len > block.len() || signer_len < 4 {
+    let signer_len = usize::try_from(read_u32(block, 4).ok()?).ok()?;
+    let signer_end = 8usize.checked_add(signer_len)?;
+    if signer_len < 4 || signer_end > block.len() {
         return None;
     }
-    let signer = &block[8..8 + signer_len];
+    let signer = &block[8..signer_end];
     // signed_data: uint32 len + bytes
-    let signed_data_len = read_u32(signer, 0).ok()? as usize;
-    if 4 + signed_data_len > signer.len() {
+    let signed_data_len = usize::try_from(read_u32(signer, 0).ok()?).ok()?;
+    let signed_data_end = 4usize.checked_add(signed_data_len)?;
+    if signed_data_end > signer.len() {
         return None;
     }
-    let signed_data = &signer[4..4 + signed_data_len];
+    let signed_data = &signer[4..signed_data_end];
     // digests: uint32 len + bytes
-    let digests_len = read_u32(signed_data, 0).ok()? as usize;
+    let digests_len = usize::try_from(read_u32(signed_data, 0).ok()?).ok()?;
     let certs_off = 4usize.checked_add(digests_len)?;
-    if certs_off + 4 > signed_data.len() {
+    if certs_off.checked_add(4)? > signed_data.len() {
         return None;
     }
-    let certs_len = read_u32(signed_data, certs_off).ok()? as usize;
-    if certs_off + 4 + certs_len > signed_data.len() || certs_len < 4 {
+    let certs_len = usize::try_from(read_u32(signed_data, certs_off).ok()?).ok()?;
+    let certs_end = certs_off.checked_add(4)?.checked_add(certs_len)?;
+    if certs_len < 4 || certs_end > signed_data.len() {
         return None;
     }
-    let first_cert_len = read_u32(signed_data, certs_off + 4).ok()? as usize;
-    let cert_start = certs_off + 8;
+    let first_cert_len = usize::try_from(read_u32(signed_data, certs_off + 4).ok()?).ok()?;
+    let cert_start = certs_off.checked_add(8)?;
     let cert_end = cert_start.checked_add(first_cert_len)?;
     if cert_end > signed_data.len() {
         return None;
@@ -2259,7 +2548,7 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
     let mut schemes = Vec::new();
     let mut cert_der = None;
 
-    let Ok(mut file) = File::open(apk_path) else {
+    let Ok(mut file) = open_regular_apk_file(apk_path) else {
         return (schemes, cert_der);
     };
     let Ok(file_len) = file.metadata().map(|m| m.len()) else {
@@ -2283,8 +2572,12 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
     let mut cd_offset: Option<u64> = None;
     for pos in (0..=tail_len.saturating_sub(22)).rev() {
         if read_u32(&tail, pos).ok() == Some(ZIP_EOCD_SIG) {
-            let comment_len = read_u16(&tail, pos + 20).unwrap_or(u16::MAX) as usize;
-            if pos + 22 + comment_len == tail_len {
+            let comment_len = usize::from(read_u16(&tail, pos + 20).unwrap_or(u16::MAX));
+            if pos
+                .checked_add(22)
+                .and_then(|v| v.checked_add(comment_len))
+                == Some(tail_len)
+            {
                 if let Ok(off) = read_u32(&tail, pos + 16) {
                     cd_offset = Some(off as u64);
                     break;
@@ -2314,7 +2607,7 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
     }
 
     let block_size_bottom = match read_u64(&footer, 0) {
-        Ok(s) if s >= 24 && s + 8 <= cd_off => s,
+        Ok(s) if s >= 24 && s.checked_add(8).is_some_and(|total| total <= cd_off) => s,
         _ => return (schemes, cert_der),
     };
     let block_start = cd_off - block_size_bottom - 8;
@@ -2322,11 +2615,14 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
     if block_size_bottom > 16 * 1024 * 1024 {
         return (schemes, cert_der);
     }
+    let Ok(block_alloc_len) = usize::try_from(block_size_bottom + 8) else {
+        return (schemes, cert_der);
+    };
 
     if file.seek(SeekFrom::Start(block_start)).is_err() {
         return (schemes, cert_der);
     }
-    let mut block = vec![0u8; (block_size_bottom + 8) as usize];
+    let mut block = vec![0u8; block_alloc_len];
     if file.read_exact(&mut block).is_err() {
         return (schemes, cert_der);
     }
@@ -2340,18 +2636,24 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
     // Walk length-prefixed (id, value) pairs inside [8 .. block.len() - 24].
     let pairs_end = block.len().saturating_sub(24);
     let mut pos = 8usize;
-    while pos + 12 <= pairs_end {
+    while pos.checked_add(12).is_some_and(|end| end <= pairs_end) {
         let Ok(pair_len) = read_u64(&block, pos) else {
             break;
         };
         pos += 8;
-        if pair_len < 4 || (pair_len as usize) > pairs_end.saturating_sub(pos) {
+        let Ok(pair_len_usize) = usize::try_from(pair_len) else {
+            break;
+        };
+        if pair_len_usize < 4 || pair_len_usize > pairs_end.saturating_sub(pos) {
             break;
         }
         let Ok(id) = read_u32(&block, pos) else {
             break;
         };
-        let value = &block[pos + 4..pos + (pair_len as usize)];
+        let Some(value_end) = pos.checked_add(pair_len_usize) else {
+            break;
+        };
+        let value = &block[pos + 4..value_end];
         match id {
             APK_SIG_SCHEME_V2_ID => {
                 if !schemes.iter().any(|s| s == "v2") {
@@ -2371,7 +2673,7 @@ fn inspect_apk_sig_block(apk_path: &Path) -> (Vec<String>, Option<Vec<u8>>) {
             }
             _ => {}
         }
-        pos += pair_len as usize;
+        pos = value_end;
     }
 
     (schemes, cert_der)
@@ -2425,15 +2727,22 @@ fn build_cert_info(
 }
 
 /// Inspects an APK archive: parses `AndroidManifest.xml`, resolves `@0x...` app label via
-/// `resources.arsc`, enumerates native ABIs, DEX files, components, and signature metadata.
+/// `resources.arsc`, enumerates native ABIs, DEX files, components, and extracts unverified
+/// structural signature metadata (v1/v2/v3 presence and certificate fingerprints).
+/// Note: Signature inspection reports structural certificate metadata only and does not
+/// perform full cryptographic APK verification.
 pub fn inspect_apk(apk_path: &str) -> Result<ApkInfo, CoreError> {
     let path = Path::new(apk_path);
-    let meta = fs::metadata(path).map_err(|e| io_err(e, path))?;
-    let size = meta.len();
+    let file = open_regular_apk_file(path)?;
+    let size = file.metadata().map_err(|e| io_err(e, path))?.len();
 
-    let file = File::open(path).map_err(|e| io_err(e, path))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| CoreError::Archive(format!("Failed to open APK {}: {e}", path.display())))?;
+    if archive.len() > MAX_APK_ZIP_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "APK exceeds maximum entry limit ({MAX_APK_ZIP_ENTRIES})"
+        )));
+    }
 
     let mut native_abis_set = BTreeSet::new();
     let mut dex_files = Vec::new();
@@ -2442,9 +2751,12 @@ pub fn inspect_apk(apk_path: &str) -> Result<ApkInfo, CoreError> {
 
     for i in 0..archive.len() {
         let entry = archive
-            .by_index(i)
+            .by_index_raw(i)
             .map_err(|e| CoreError::Archive(format!("ZIP entry error at index {i}: {e}")))?;
-        let name = entry.name();
+        let name_cow = entry.name().map_err(|e| {
+            CoreError::Archive(format!("Invalid ZIP entry name at index {i}: {e}"))
+        })?;
+        let name = name_cow.as_ref();
 
         if name == "resources.arsc" {
             has_resources_arsc = true;
@@ -2490,25 +2802,28 @@ pub fn inspect_apk(apk_path: &str) -> Result<ApkInfo, CoreError> {
                 path.display()
             ))
         })?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
-        buf
+        security::read_limited(&mut entry, MAX_AXML_BYTES).map_err(|e| match e {
+            CoreError::Io(io_err) => CoreError::Archive(format!(
+                "Failed to decompress AndroidManifest.xml: {io_err}"
+            )),
+            other => other,
+        })?
     };
 
     let arsc_bytes = if has_resources_arsc {
-        archive.by_name("resources.arsc").ok().and_then(|mut e| {
-            let mut buf = Vec::with_capacity(e.size() as usize);
-            e.read_to_end(&mut buf).ok().map(|_| buf)
-        })
+        archive
+            .by_name("resources.arsc")
+            .ok()
+            .and_then(|mut e| security::read_limited(&mut e, MAX_ARSC_BYTES).ok())
     } else {
         None
     };
 
     let v1_bytes = v1_sig_entry_name.as_deref().and_then(|name| {
-        archive.by_name(name).ok().and_then(|mut e| {
-            let mut buf = Vec::with_capacity(e.size() as usize);
-            e.read_to_end(&mut buf).ok().map(|_| buf)
-        })
+        archive
+            .by_name(name)
+            .ok()
+            .and_then(|mut e| security::read_limited(&mut e, MAX_V1_CERT_ENTRY_BYTES).ok())
     });
 
     drop(archive);
@@ -2647,7 +2962,7 @@ pub fn inspect_apk(apk_path: &str) -> Result<ApkInfo, CoreError> {
 /// recompiles binary AXML, and writes to `req.output_path` (or in-place `req.apk_path`).
 pub fn edit_apk_metadata(req: &ApkEditMetaRequest) -> Result<ApkSignResult, CoreError> {
     let src_path = Path::new(&req.apk_path);
-    let manifest_bytes = read_zip_entry(src_path, "AndroidManifest.xml")?;
+    let manifest_bytes = read_zip_entry_limited(src_path, "AndroidManifest.xml", MAX_AXML_BYTES)?;
     let mut manifest = decode_axml_to_element(&manifest_bytes)?;
 
     manifest.ensure_namespace("android", ANDROID_NS_URI);
@@ -2770,8 +3085,10 @@ fn parse_arsc(data: &[u8]) -> Result<ParsedArsc, CoreError> {
             "Invalid resources.arsc header: expected 0x0002, got 0x{root_type:04x}"
         )));
     }
-    let root_header_size = read_u16(data, 2)? as usize;
-    let root_size = (read_u32(data, 4)? as usize).min(data.len());
+    let root_header_size = usize::from(read_u16(data, 2)?);
+    let root_size = usize::try_from(read_u32(data, 4)?)
+        .map_err(|_| CoreError::InvalidInput("resources.arsc root_size exceeds usize".to_string()))?
+        .min(data.len());
     if root_header_size < 12 || root_header_size > root_size {
         return Err(CoreError::InvalidInput(format!(
             "Invalid resources.arsc header_size: {root_header_size}"
@@ -2785,19 +3102,23 @@ fn parse_arsc(data: &[u8]) -> Result<ParsedArsc, CoreError> {
     let mut id_lookup: HashMap<u32, Vec<(String, String)>> = HashMap::new();
 
     let mut offset = root_header_size;
-    while offset + 8 <= root_size {
+    while offset.checked_add(8).is_some_and(|end| end <= root_size) {
         let chunk_type = read_u16(data, offset)?;
-        let chunk_size = read_u32(data, offset + 4)? as usize;
-        if chunk_size < 8 || offset + chunk_size > root_size {
+        let chunk_size = usize::try_from(read_u32(data, offset + 4)?)
+            .map_err(|_| CoreError::InvalidInput("ARSC chunk_size exceeds usize".to_string()))?;
+        let Some(chunk_end) = offset.checked_add(chunk_size) else {
+            break;
+        };
+        if chunk_size < 8 || chunk_end > root_size {
             break;
         }
-        let chunk = &data[offset..offset + chunk_size];
+        let chunk = &data[offset..chunk_end];
 
         match chunk_type {
             RES_STRING_POOL_TYPE if global_pool.is_none() => {
                 global_pool = Some(ResStringPool::parse(chunk)?);
                 pool_offset = Some(offset);
-                pool_end = Some(offset + chunk_size);
+                pool_end = Some(chunk_end);
             }
             RES_TABLE_PACKAGE_TYPE => {
                 if let Some(ref gpool) = global_pool {
@@ -2807,7 +3128,7 @@ fn parse_arsc(data: &[u8]) -> Result<ParsedArsc, CoreError> {
             _ => {}
         }
 
-        offset += chunk_size;
+        offset = chunk_end;
     }
 
     let global_pool = global_pool.ok_or_else(|| {
@@ -2850,20 +3171,33 @@ fn parse_arsc_package(
     if pkg_chunk.len() < 284 {
         return Ok(());
     }
-    let pkg_header_size = read_u16(pkg_chunk, 2)? as usize;
-    let pkg_size = (read_u32(pkg_chunk, 4)? as usize).min(pkg_chunk.len());
+    let pkg_header_size = usize::from(read_u16(pkg_chunk, 2)?);
+    let pkg_size = usize::try_from(read_u32(pkg_chunk, 4)?)
+        .map_err(|_| CoreError::InvalidInput("ARSC pkg_size exceeds usize".to_string()))?
+        .min(pkg_chunk.len());
     let pkg_id = read_u32(pkg_chunk, 8)? & 0xff;
-    let type_strings_off = read_u32(pkg_chunk, 268)? as usize;
-    let key_strings_off = read_u32(pkg_chunk, 276)? as usize;
+    let type_strings_off = usize::try_from(read_u32(pkg_chunk, 268)?)
+        .map_err(|_| CoreError::InvalidInput("ARSC type_strings_off exceeds usize".to_string()))?;
+    let key_strings_off = usize::try_from(read_u32(pkg_chunk, 276)?)
+        .map_err(|_| CoreError::InvalidInput("ARSC key_strings_off exceeds usize".to_string()))?;
     let type_id_offset = if pkg_header_size >= 288 && pkg_chunk.len() >= 288 {
-        read_u32(pkg_chunk, 284)? as usize
+        usize::try_from(read_u32(pkg_chunk, 284)?)
+            .map_err(|_| CoreError::InvalidInput("ARSC type_id_offset exceeds usize".to_string()))?
     } else {
         0
     };
 
-    let type_pool = if type_strings_off > 0 && type_strings_off + 28 <= pkg_size {
-        let sz = read_u32(pkg_chunk, type_strings_off + 4)? as usize;
-        if sz >= 28 && type_strings_off + sz <= pkg_size {
+    let type_pool = if type_strings_off > 0
+        && type_strings_off
+            .checked_add(28)
+            .is_some_and(|end| end <= pkg_size)
+    {
+        let sz = usize::try_from(read_u32(pkg_chunk, type_strings_off + 4)?).unwrap_or(0);
+        if sz >= 28
+            && type_strings_off
+                .checked_add(sz)
+                .is_some_and(|end| end <= pkg_size)
+        {
             ResStringPool::parse(&pkg_chunk[type_strings_off..type_strings_off + sz]).ok()
         } else {
             None
@@ -2872,9 +3206,17 @@ fn parse_arsc_package(
         None
     };
 
-    let key_pool = if key_strings_off > 0 && key_strings_off + 28 <= pkg_size {
-        let sz = read_u32(pkg_chunk, key_strings_off + 4)? as usize;
-        if sz >= 28 && key_strings_off + sz <= pkg_size {
+    let key_pool = if key_strings_off > 0
+        && key_strings_off
+            .checked_add(28)
+            .is_some_and(|end| end <= pkg_size)
+    {
+        let sz = usize::try_from(read_u32(pkg_chunk, key_strings_off + 4)?).unwrap_or(0);
+        if sz >= 28
+            && key_strings_off
+                .checked_add(sz)
+                .is_some_and(|end| end <= pkg_size)
+        {
             ResStringPool::parse(&pkg_chunk[key_strings_off..key_strings_off + sz]).ok()
         } else {
             None
@@ -2884,22 +3226,26 @@ fn parse_arsc_package(
     };
 
     let mut offset = pkg_header_size;
-    while offset + 8 <= pkg_size {
+    while offset.checked_add(8).is_some_and(|end| end <= pkg_size) {
         let sub_type = read_u16(pkg_chunk, offset)?;
-        let sub_header_size = read_u16(pkg_chunk, offset + 2)? as usize;
-        let sub_size = read_u32(pkg_chunk, offset + 4)? as usize;
-        if sub_size < 8 || offset + sub_size > pkg_size {
+        let sub_header_size = usize::from(read_u16(pkg_chunk, offset + 2)?);
+        let sub_size = usize::try_from(read_u32(pkg_chunk, offset + 4)?)
+            .map_err(|_| CoreError::InvalidInput("ARSC sub_size exceeds usize".to_string()))?;
+        let Some(sub_end) = offset.checked_add(sub_size) else {
+            break;
+        };
+        if sub_size < 8 || sub_end > pkg_size {
             break;
         }
-        let sub = &pkg_chunk[offset..offset + sub_size];
+        let sub = &pkg_chunk[offset..sub_end];
 
         match sub_type {
             RES_TABLE_TYPE_SPEC_TYPE | RES_STRING_POOL_TYPE => {}
             RES_TABLE_TYPE_TYPE if sub_header_size >= 20 && sub_header_size <= sub.len() => {
                 let type_id = sub[8] as u32;
                 let type_flags = sub[9];
-                let entry_count = read_u32(sub, 12)? as usize;
-                let entries_start = read_u32(sub, 16)? as usize;
+                let entry_count = usize::try_from(read_u32(sub, 12)?).unwrap_or(0);
+                let entries_start = usize::try_from(read_u32(sub, 16)?).unwrap_or(sub.len());
                 let locale = decode_config_locale(sub, sub_header_size);
 
                 let type_name = type_pool
@@ -2917,16 +3263,26 @@ fn parse_arsc_package(
 
                 for i in 0..entry_count {
                     let (entry_id, rel_offset) = if is_sparse {
-                        let off_pos = sub_header_size + i * 4;
-                        if off_pos + 4 > sub.len() {
+                        let Some(off_pos) = i
+                            .checked_mul(4)
+                            .and_then(|d| sub_header_size.checked_add(d))
+                        else {
+                            break;
+                        };
+                        if off_pos.checked_add(4).is_none_or(|end| end > sub.len()) {
                             break;
                         }
                         let idx = read_u16(sub, off_pos)? as u32;
                         let off16 = read_u16(sub, off_pos + 2)? as u32;
                         (idx, off16.saturating_mul(4))
                     } else if is_offset16 {
-                        let off_pos = sub_header_size + i * 2;
-                        if off_pos + 2 > sub.len() {
+                        let Some(off_pos) = i
+                            .checked_mul(2)
+                            .and_then(|d| sub_header_size.checked_add(d))
+                        else {
+                            break;
+                        };
+                        if off_pos.checked_add(2).is_none_or(|end| end > sub.len()) {
                             break;
                         }
                         let off16 = read_u16(sub, off_pos)?;
@@ -2935,8 +3291,13 @@ fn parse_arsc_package(
                         }
                         (i as u32, (off16 as u32).saturating_mul(4))
                     } else {
-                        let off_pos = sub_header_size + i * 4;
-                        if off_pos + 4 > sub.len() {
+                        let Some(off_pos) = i
+                            .checked_mul(4)
+                            .and_then(|d| sub_header_size.checked_add(d))
+                        else {
+                            break;
+                        };
+                        if off_pos.checked_add(4).is_none_or(|end| end > sub.len()) {
                             break;
                         }
                         let off32 = read_u32(sub, off_pos)?;
@@ -2946,8 +3307,11 @@ fn parse_arsc_package(
                         (i as u32, off32)
                     };
 
-                    let entry_pos = match entries_start.checked_add(rel_offset as usize) {
-                        Some(p) if p + 8 <= sub.len() => p,
+                    let Ok(rel_usize) = usize::try_from(rel_offset) else {
+                        continue;
+                    };
+                    let entry_pos = match entries_start.checked_add(rel_usize) {
+                        Some(p) if p.checked_add(8).is_some_and(|end| end <= sub.len()) => p,
                         _ => continue,
                     };
 
@@ -2957,14 +3321,19 @@ fn parse_arsc_package(
                     let (key_idx, data_type, data_val) = if (e_flags & FLAG_COMPACT) != 0 {
                         let dtype = ((e_flags >> 8) & 0xff) as u8;
                         let dval = read_u32(sub, entry_pos + 4)?;
-                        (e_size_or_key as usize, dtype, dval)
+                        (usize::from(e_size_or_key), dtype, dval)
                     } else {
                         if (e_flags & FLAG_COMPLEX) != 0 {
                             continue;
                         }
-                        let key = read_u32(sub, entry_pos + 4)? as usize;
-                        let val_pos = entry_pos + (e_size_or_key as usize);
-                        if val_pos + 8 > sub.len() {
+                        let Ok(key) = usize::try_from(read_u32(sub, entry_pos + 4)?) else {
+                            continue;
+                        };
+                        let Some(val_pos) = entry_pos.checked_add(usize::from(e_size_or_key))
+                        else {
+                            continue;
+                        };
+                        if val_pos.checked_add(8).is_none_or(|end| end > sub.len()) {
                             continue;
                         }
                         let dtype = sub[val_pos + 3];
@@ -2973,7 +3342,9 @@ fn parse_arsc_package(
                     };
 
                     if data_type == TYPE_STRING {
-                        let pool_index = data_val as usize;
+                        let Ok(pool_index) = usize::try_from(data_val) else {
+                            continue;
+                        };
                         if let Some(val_str) = global_pool.strings.get(pool_index) {
                             let res_id_num =
                                 (pkg_id << 24) | ((type_id & 0xff) << 16) | (entry_id & 0xffff);
@@ -3002,7 +3373,7 @@ fn parse_arsc_package(
             _ => {}
         }
 
-        offset += sub_size;
+        offset = sub_end;
     }
 
     Ok(())
@@ -3040,7 +3411,7 @@ pub fn list_arsc_strings(
     locale_filter: Option<&str>,
     query: Option<&str>,
 ) -> Result<Vec<ArscStringEntry>, CoreError> {
-    let arsc_bytes = read_zip_entry(Path::new(apk_path), "resources.arsc")?;
+    let arsc_bytes = read_zip_entry_limited(Path::new(apk_path), "resources.arsc", MAX_ARSC_BYTES)?;
     let parsed = parse_arsc(&arsc_bytes)?;
 
     let q_lower = query
@@ -3082,7 +3453,7 @@ pub fn update_arsc_strings(
     _auto_sign: bool,
 ) -> Result<ApkSignResult, CoreError> {
     let path = Path::new(apk_path);
-    let arsc_bytes = read_zip_entry(path, "resources.arsc")?;
+    let arsc_bytes = read_zip_entry_limited(path, "resources.arsc", MAX_ARSC_BYTES)?;
     let mut parsed = parse_arsc(&arsc_bytes)?;
 
     let pool_len = parsed.global_pool.strings.len();

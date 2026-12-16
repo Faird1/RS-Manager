@@ -96,13 +96,26 @@ function parseTauriError(err: unknown): ApiError {
   return new ApiError("unknown_error", String(err));
 }
 
+function readPreviewToken(): string | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const token = document
+    .querySelector('meta[name="rs-preview-token"]')
+    ?.getAttribute("content")
+    ?.trim();
+  return token ? token : null;
+}
+
 export async function callCommand<T>(
   cmd: string,
-  payload: Record<string, unknown>,
+  payload: Record<string, unknown> = {},
 ): Promise<T> {
+  const safePayload = payload ?? {};
+
   if (isTauriRuntime()) {
     try {
-      return await invoke<T>(cmd, payload);
+      return await invoke<T>(cmd, safePayload);
     } catch (err) {
       throw parseTauriError(err);
     }
@@ -110,10 +123,18 @@ export async function callCommand<T>(
 
   let response: Response;
   try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const previewToken = readPreviewToken();
+    if (previewToken) {
+      headers["X-RS-Preview-Token"] = previewToken;
+    }
+
     response = await fetch(`/api/${cmd}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      headers,
+      body: JSON.stringify(safePayload),
     });
   } catch (err) {
     const msg =

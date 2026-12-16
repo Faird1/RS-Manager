@@ -8,28 +8,36 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-android:
-    name: Build Android APK
+  verify-pr:
+    name: Verify Android APK (PR)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
       - name: Build frontend UI
         working-directory: ui
         run: |
-          npm ci || npm install
+          npm ci
           npm run build
 
       - name: Install host build prerequisites
@@ -37,28 +45,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libssl-dev
 
-      - name: Install prebuilt Tauri v2 CLI
+      - name: Install pinned Tauri v2 CLI
         run: |
-          npm install -g @tauri-apps/cli@^2
+          npm install -g @tauri-apps/cli@2.13.1
           tauri --version
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Rust & Android target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             .
             crates/rs-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Configure Android SDK, NDK & licenses
         run: |
@@ -92,15 +101,15 @@ jobs:
 
       - name: Build Android APK (aarch64 release)
         working-directory: crates/rs-tauri
-        run: tauri android build --apk --target aarch64 --ci
+        run: tauri android build --apk --target aarch64 --ci -- --locked
 
-      - name: Zipalign and Sign Release APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+      - name: Zipalign and verify APK (ephemeral PR signing)
         run: |
+          set -euo pipefail
+          umask 077
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rs-sign.XXXXXX")"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
           find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
           APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | sort | head -n 1)"
           if [ -z "$APK_SRC" ]; then
@@ -112,21 +121,186 @@ jobs:
           fi
           echo "Selected APK: $APK_SRC"
 
-          ALIGNED_APK="/tmp/rs-manager-aligned.apk"
+          ALIGNED_APK="$WORK_DIR/aligned.apk"
+          KEYSTORE_PATH="$WORK_DIR/ephemeral.p12"
+          FINAL_APK="$WORK_DIR/rs-manager-v0.1.0-arm64.apk"
+          KEY_ALIAS="ephemeral-pr"
+
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$APK_SRC" "$ALIGNED_APK"
+
+          KEYSTORE_PASS="$(openssl rand -base64 32)"
+          echo "::add-mask::$KEYSTORE_PASS"
+          KEY_PASS="$KEYSTORE_PASS"
+          export KEYSTORE_PASS KEY_PASS
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype PKCS12 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 30 \
+            -alias "$KEY_ALIAS" \
+            -storepass:env KEYSTORE_PASS \
+            -keypass:env KEY_PASS \
+            -dname "CN=RS Manager PR Verify, OU=CI, O=RS Manager, L=Internet, S=Net, C=US"
+          chmod 0600 "$KEYSTORE_PATH"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASS \
+            --key-pass env:KEY_PASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --out "$FINAL_APK" \
+            "$ALIGNED_APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$FINAL_APK"
+          (cd "$(dirname "$FINAL_APK")" && sha256sum "$(basename "$FINAL_APK")")
+          ls -lh "$FINAL_APK"
+
+  build-and-release:
+    name: Build, Sign and Release Android APK
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Build frontend UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+
+      - name: Install pinned Tauri v2 CLI
+        run: |
+          npm install -g @tauri-apps/cli@2.13.1
+          tauri --version
+
+      - name: Setup Java 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Rust & Android target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            crates/rs-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Configure Android SDK, NDK & licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          CMDLINE_BIN="$(find "$SDK_DIR/cmdline-tools" -maxdepth 2 -type d -name bin | sort -V | tail -n 1 || true)"
+          if [ -n "$CMDLINE_BIN" ]; then
+            export PATH="$CMDLINE_BIN:$SDK_DIR/platform-tools:$PATH"
+            echo "$CMDLINE_BIN" >> "$GITHUB_PATH"
+          fi
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0"
+          NDK_PATH=""
+          if [ -d "$SDK_DIR/ndk" ]; then
+            NDK_PATH="$(find "$SDK_DIR/ndk" -mindepth 1 -maxdepth 1 -type d -name '27.*' | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_PATH" ]; then
+            sdkmanager "ndk;27.2.12479018"
+            NDK_PATH="$SDK_DIR/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "Using Android SDK at $SDK_DIR and NDK at $NDK_PATH"
+
+      - name: Initialize Android project and permissions
+        run: |
+          chmod +x scripts/init-android.sh
+          ./scripts/init-android.sh
+
+      - name: Build Android APK (aarch64 release)
+        working-directory: crates/rs-tauri
+        run: tauri android build --apk --target aarch64 --ci -- --locked
+
+      - name: Zipalign, Sign and Generate Checksums
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rs-sign.XXXXXX")"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
+          APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | sort | head -n 1)"
+          if [ -z "$APK_SRC" ]; then
+            APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+          fi
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "No APK generated" >&2
+            exit 1
+          fi
+          echo "Selected APK: $APK_SRC"
+
+          ALIGNED_APK="$WORK_DIR/aligned.apk"
+          KEYSTORE_PATH="$WORK_DIR/release.keystore"
           FINAL_APK="crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk"
-          KEYSTORE_PATH="/tmp/rs-manager-release.jks"
-          KEY_ALIAS="${ANDROID_KEY_ALIAS:-rsmanager}"
-          KEYSTORE_PASS="${ANDROID_KEYSTORE_PASS:-rsmanager123}"
-          KEY_PASS="${ANDROID_KEY_PASS:-$KEYSTORE_PASS}"
+          CHECKSUM_FILE="crates/rs-tauri/gen/android/SHA256SUMS.txt"
+
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-}"
+          if [ -z "$KEY_ALIAS" ]; then
+            KEY_ALIAS="rsmanager"
+          fi
 
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$APK_SRC" "$ALIGNED_APK"
 
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "Decoding signing keystore from ANDROID_KEYSTORE_BASE64 secret..."
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            if [ -z "${ANDROID_KEYSTORE_PASS:-}" ]; then
+              echo "::error::ANDROID_KEYSTORE_PASS is required when ANDROID_KEYSTORE_BASE64 is set."
+              exit 1
+            fi
+            SIGNING_MODE="persistent"
+            KEYSTORE_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_PASS="${ANDROID_KEY_PASS:-$KEYSTORE_PASS}"
+            echo "Decoding persistent signing keystore from ANDROID_KEYSTORE_BASE64 secret..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+            chmod 0600 "$KEYSTORE_PATH"
           else
-            echo "ANDROID_KEYSTORE_BASE64 not set; generating release signing keystore..."
-            rm -f "$KEYSTORE_PATH"
+            SIGNING_MODE="ephemeral-ci"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; generating ephemeral CI signing keystore (in-place upgrades across builds will not be preserved)."
+            KEYSTORE_PASS="$(openssl rand -base64 32)"
+            echo "::add-mask::$KEYSTORE_PASS"
+            KEY_PASS="$KEYSTORE_PASS"
+            export KEYSTORE_PASS KEY_PASS
             keytool -genkeypair -v \
               -keystore "$KEYSTORE_PATH" \
               -storetype PKCS12 \
@@ -134,53 +308,91 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -alias "$KEY_ALIAS" \
-              -storepass "$KEYSTORE_PASS" \
-              -keypass "$KEY_PASS" \
+              -storepass:env KEYSTORE_PASS \
+              -keypass:env KEY_PASS \
               -dname "CN=RS Manager, OU=FOSS, O=RS Manager, L=Internet, S=Net, C=US"
+            chmod 0600 "$KEYSTORE_PATH"
           fi
+
+          export KEYSTORE_PASS KEY_PASS
 
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
             --ks "$KEYSTORE_PATH" \
             --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$KEYSTORE_PASS" \
-            --key-pass "pass:$KEY_PASS" \
+            --ks-pass env:KEYSTORE_PASS \
+            --key-pass env:KEY_PASS \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --out "$FINAL_APK" \
             "$ALIGNED_APK"
 
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$FINAL_APK"
-          ls -lh "$FINAL_APK"
-          rm -f "$ALIGNED_APK" "$KEYSTORE_PATH"
+          VERIFY_OUT="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$FINAL_APK")"
+          printf '%s\n' "$VERIFY_OUT"
+          CERT_SHA256="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Failed to extract Signer #1 certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
+
+          (cd "$(dirname "$FINAL_APK")" && sha256sum "$(basename "$FINAL_APK")") > "$CHECKSUM_FILE"
+          APK_SHA256="$(awk '{print $1}' "$CHECKSUM_FILE")"
+          cat "$CHECKSUM_FILE"
+          ls -lh "$FINAL_APK" "$CHECKSUM_FILE"
+
+          {
+            echo "signing_mode=${SIGNING_MODE}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "cert_sha256=${CERT_SHA256}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish APK to rolling GitHub Release (latest-apk)
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
+          APK_SHA256: ${{ steps.sign.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.sign.outputs.cert_sha256 }}
         run: |
+          set -euo pipefail
           APK_FILE="crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk"
+          CHECKSUM_FILE="crates/rs-tauri/gen/android/SHA256SUMS.txt"
           APK_SIZE="$(du -h "$APK_FILE" | cut -f1)"
           RELEASE_TAG="latest-apk"
           RELEASE_TITLE="RS Manager — Latest Android APK"
           DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/rs-manager-v0.1.0-arm64.apk"
+          CHECKSUM_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS.txt"
           RELEASE_NOTES="$(cat <<EOF
-          Автоматическая **Release**-сборка **RS Manager** (Android \`arm64-v8a\`, Material Design 3, подписанный APK).
+          Automated **Release** build of **RS Manager** (Android \`arm64-v8a\`, Material Design 3, signed APK).
 
-          - **Прямая ссылка на скачивание:** [${APK_FILE##*/}](${DOWNLOAD_URL}) (${APK_SIZE})
-          - **Коммит:** \`${GITHUB_SHA}\`
-          - **Сборка:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - **Download APK:** [${APK_FILE##*/}](${DOWNLOAD_URL}) (${APK_SIZE})
+          - **Checksums:** [SHA256SUMS.txt](${CHECKSUM_URL})
+          - **APK SHA-256:** \`${APK_SHA256}\`
+          - **Signing Certificate SHA-256:** \`${CERT_SHA256}\`
+          - **Signing Mode:** \`${SIGNING_MODE}\`
+          - **Commit:** \`${GITHUB_SHA}\`
+          - **Workflow Run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          Verify after download:
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          apksigner verify --print-certs rs-manager-v0.1.0-arm64.apk
+          \`\`\`
           EOF
           )"
 
           if gh release view "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release upload "$RELEASE_TAG" "$APK_FILE" "$CHECKSUM_FILE" --clobber --repo "${GITHUB_REPOSITORY}"
             gh release edit "$RELEASE_TAG" \
               --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
               --title "$RELEASE_TITLE" \
               --notes "$RELEASE_NOTES" \
               --latest
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" \
+              -f sha="${GITHUB_SHA}" \
+              -F force=true >/dev/null || true
           else
-            gh release create "$RELEASE_TAG" "$APK_FILE" \
+            gh release create "$RELEASE_TAG" "$APK_FILE" "$CHECKSUM_FILE" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "$RELEASE_TITLE" \
               --notes "$RELEASE_NOTES" \
@@ -189,8 +401,12 @@ jobs:
           fi
 
           {
-            echo "### RS Manager Android Release APK готов (${APK_SIZE})"
+            echo "### RS Manager Android Release APK published (${APK_SIZE})"
             echo ""
-            echo "- **Прямая ссылка на скачивание APK:** ${DOWNLOAD_URL}"
-            echo "- **Страница релиза:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+            echo "- **APK Download:** ${DOWNLOAD_URL}"
+            echo "- **SHA256SUMS.txt:** ${CHECKSUM_URL}"
+            echo "- **APK SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Signing Certificate SHA-256:** \`${CERT_SHA256}\`"
+            echo "- **Signing Mode:** \`${SIGNING_MODE}\`"
+            echo "- **Release Page:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
           } >> "$GITHUB_STEP_SUMMARY"

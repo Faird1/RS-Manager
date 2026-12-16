@@ -223,6 +223,18 @@ export function ApkSignCloneTab({
     }
   }, [selectedSigningKeyId]);
 
+  useEffect(() => {
+    if (signMode !== "custom") {
+      setKeyPem("");
+    }
+  }, [signMode]);
+
+  useEffect(() => {
+    return () => {
+      setKeyPem("");
+    };
+  }, []);
+
   // --- Merge Split APK (.xapk / .apks) State ---
   const [bundlePath, setBundlePath] = useState(() =>
     isSplitBundlePath(apkPath) ? apkPath ?? "" : "",
@@ -352,6 +364,9 @@ export function ApkSignCloneTab({
 
     setSignBusy(true);
     setSignResult(null);
+    const isCustomMode = signMode === "custom";
+    const trimmedKeyPem = keyPem.trim();
+    const trimmedCertPem = certPem.trim();
     try {
       const result =
         signMode === "keystore"
@@ -363,8 +378,8 @@ export function ApkSignCloneTab({
           : await sign_and_align_apk(
               apkPath,
               signOutputPath.trim() || null,
-              keyPem.trim(),
-              certPem.trim(),
+              trimmedKeyPem,
+              trimmedCertPem,
             );
       setSignResult(result);
       onNotify("success", `APK выровнен и подписан: ${result.output_path}`);
@@ -375,6 +390,9 @@ export function ApkSignCloneTab({
     } catch (err) {
       onNotify("error", `Ошибка подписи APK: ${formatApiError(err)}`);
     } finally {
+      if (isCustomMode) {
+        setKeyPem("");
+      }
       setSignBusy(false);
     }
   };
@@ -748,6 +766,8 @@ export function ApkSignCloneTab({
                       rows={5}
                       value={keyPem}
                       onChange={(e) => setKeyPem(e.target.value)}
+                      spellCheck={false}
+                      autoComplete="off"
                       placeholder={"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"}
                     />
                   </div>
@@ -761,6 +781,8 @@ export function ApkSignCloneTab({
                       rows={5}
                       value={certPem}
                       onChange={(e) => setCertPem(e.target.value)}
+                      spellCheck={false}
+                      autoComplete="off"
                       placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
                     />
                   </div>

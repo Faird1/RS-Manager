@@ -299,7 +299,7 @@ fn search_entries_name_content_hex_and_archive() {
     fs::write(dir.path().join(".hidden_note.txt"), b"secret needle here").unwrap();
     fs::write(
         sub.join("main.rs"),
-        "fn main() {\n    println!(\"Hello MT Manager\");\n}\n",
+        "fn main() {\n    println!(\"Hello RS Manager\");\n}\n",
     )
     .unwrap();
     fs::write(
@@ -345,7 +345,7 @@ fn search_entries_name_content_hex_and_archive() {
     // 2. Content search (case-insensitive) returning matched_line & snippet.
     let content_hits = tools::search_entries(&SearchQuery {
         root_path: dir.path().to_string_lossy().into_owned(),
-        content_query: Some("mt manager".to_string()),
+        content_query: Some("rs manager".to_string()),
         ..Default::default()
     })
     .unwrap();
@@ -356,7 +356,7 @@ fn search_entries_name_content_hex_and_archive() {
         .snippet
         .as_deref()
         .unwrap()
-        .contains("Hello MT Manager"));
+        .contains("Hello RS Manager"));
 
     // 3. Hex search (spaced uppercase AND compact lowercase).
     let hex_hits = tools::search_entries(&SearchQuery {

@@ -9,3 +9,15 @@ crates/rs-tauri/gen/
 *.jks
 keystore.properties
 dist-apk/
+.agents/
+*.p12
+*.pfx
+*.pem
+*.key
+*.pk8
+.env
+.env.*
+!.env.example
+connections.json
+__pycache__/
+*.pyc

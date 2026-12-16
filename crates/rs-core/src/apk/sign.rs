@@ -1,10 +1,12 @@
 use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::str::FromStr;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{mpsc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -14,6 +16,7 @@ use pkcs8::DecodePrivateKey;
 use rand::RngCore;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
+use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
 use sha2::{Digest, Sha256};
 use signature::{SignatureEncoding, Signer};
@@ -28,6 +31,18 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::CoreError;
 use crate::models::{ApkSignResult, InstalledAppEntry};
+use crate::security;
+
+const MAX_APK_FILE_BYTES: usize = 512 * 1024 * 1024;
+const MAX_APK_ENTRY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_APK_TOTAL_UNCOMPRESSED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_APK_ENTRIES: usize = 100_000;
+const MAX_XAPK_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SIGNING_PEM_BYTES: usize = 256 * 1024;
+const MIN_RSA_KEY_BITS: usize = 2048;
+const PM_TIMEOUT: Duration = Duration::from_secs(30);
+const PM_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const TEMP_WRITE_ATTEMPTS: usize = 16;
 
 // ZIP record signatures (little-endian).
 const LFH_SIG: u32 = 0x0403_4b50;
@@ -82,15 +97,21 @@ fn map_io_err(err: std::io::Error, path: &Path) -> CoreError {
 }
 
 fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, CoreError> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| CoreError::Archive("ZIP u16 offset overflow".to_string()))?;
     let slice = data
-        .get(offset..offset + 2)
+        .get(offset..end)
         .ok_or_else(|| CoreError::Archive("Unexpected EOF while reading ZIP u16".to_string()))?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, CoreError> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| CoreError::Archive("ZIP u32 offset overflow".to_string()))?;
     let slice = data
-        .get(offset..offset + 4)
+        .get(offset..end)
         .ok_or_else(|| CoreError::Archive("Unexpected EOF while reading ZIP u32".to_string()))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
@@ -105,10 +126,15 @@ fn find_eocd(data: &[u8]) -> Result<ZipEocd, CoreError> {
     let mut pos = data.len() - 22;
     loop {
         if read_u32_le(data, pos)? == EOCD_SIG {
-            let comment_len = read_u16_le(data, pos + 20)? as usize;
-            if pos + 22 + comment_len == data.len() {
-                let cd_size = read_u32_le(data, pos + 12)? as usize;
-                let cd_offset = read_u32_le(data, pos + 16)? as usize;
+            let comment_len = usize::from(read_u16_le(data, pos + 20)?);
+            let expected_end = pos
+                .checked_add(22)
+                .and_then(|v| v.checked_add(comment_len));
+            if expected_end == Some(data.len()) {
+                let cd_size = usize::try_from(read_u32_le(data, pos + 12)?)
+                    .map_err(|_| CoreError::Archive("ZIP CD size exceeds usize".to_string()))?;
+                let cd_offset = usize::try_from(read_u32_le(data, pos + 16)?)
+                    .map_err(|_| CoreError::Archive("ZIP CD offset exceeds usize".to_string()))?;
                 let comment = data[pos + 22..].to_vec();
                 return Ok(ZipEocd {
                     offset: pos,
@@ -136,10 +162,16 @@ fn strip_alignment_padding(extra: &[u8]) -> Vec<u8> {
     }
     let mut cleaned = Vec::with_capacity(extra.len());
     let mut i = 0usize;
-    while i + 4 <= extra.len() {
+    while let Some(header_end) = i.checked_add(4) {
+        if header_end > extra.len() {
+            break;
+        }
         let header_id = u16::from_le_bytes([extra[i], extra[i + 1]]);
-        let data_size = u16::from_le_bytes([extra[i + 2], extra[i + 3]]) as usize;
-        if i + 4 + data_size > extra.len() {
+        let data_size = usize::from(u16::from_le_bytes([extra[i + 2], extra[i + 3]]));
+        let Some(field_end) = header_end.checked_add(data_size) else {
+            break;
+        };
+        if field_end > extra.len() {
             // Trailing non-TLV bytes: drop if all zeros, otherwise keep as-is.
             if extra[i..].iter().any(|&b| b != 0) {
                 cleaned.extend_from_slice(&extra[i..]);
@@ -147,9 +179,9 @@ fn strip_alignment_padding(extra: &[u8]) -> Vec<u8> {
             return cleaned;
         }
         if header_id != ANDROID_ALIGNMENT_EXTRA_ID {
-            cleaned.extend_from_slice(&extra[i..i + 4 + data_size]);
+            cleaned.extend_from_slice(&extra[i..field_end]);
         }
-        i += 4 + data_size;
+        i = field_end;
     }
     if i < extra.len() && extra[i..].iter().any(|&b| b != 0) {
         cleaned.extend_from_slice(&extra[i..]);
@@ -200,14 +232,17 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
         ));
     }
 
-    let mut out = Vec::with_capacity(input_zip.len() + 8192);
-    let mut new_cd = Vec::with_capacity(eocd.cd_size);
+    let mut out = Vec::with_capacity(input_zip.len().saturating_add(8192).min(MAX_APK_FILE_BYTES));
+    let mut new_cd = Vec::with_capacity(eocd.cd_size.min(4 * 1024 * 1024));
 
     let mut cd_pos = eocd.cd_offset;
     let mut entry_count: u16 = 0;
 
     while cd_pos < cd_end {
-        if cd_pos + 46 > cd_end {
+        let cd_fixed_end = cd_pos
+            .checked_add(46)
+            .ok_or_else(|| CoreError::Archive("ZIP Central Directory offset overflow".to_string()))?;
+        if cd_fixed_end > cd_end {
             return Err(CoreError::Archive(
                 "Truncated ZIP Central Directory entry".to_string(),
             ));
@@ -223,23 +258,37 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
         let crc32 = read_u32_le(input_zip, cd_pos + 16)?;
         let comp_size = read_u32_le(input_zip, cd_pos + 20)?;
         let uncomp_size = read_u32_le(input_zip, cd_pos + 24)?;
-        let cd_name_len = read_u16_le(input_zip, cd_pos + 28)? as usize;
-        let cd_extra_len = read_u16_le(input_zip, cd_pos + 30)? as usize;
-        let cd_comment_len = read_u16_le(input_zip, cd_pos + 32)? as usize;
-        let old_lfh_offset = read_u32_le(input_zip, cd_pos + 42)? as usize;
+        let cd_name_len = usize::from(read_u16_le(input_zip, cd_pos + 28)?);
+        let cd_extra_len = usize::from(read_u16_le(input_zip, cd_pos + 30)?);
+        let cd_comment_len = usize::from(read_u16_le(input_zip, cd_pos + 32)?);
+        let old_lfh_offset = usize::try_from(read_u32_le(input_zip, cd_pos + 42)?)
+            .map_err(|_| CoreError::Archive("ZIP LFH offset exceeds usize".to_string()))?;
 
-        let cd_entry_len = 46 + cd_name_len + cd_extra_len + cd_comment_len;
-        if cd_pos + cd_entry_len > cd_end {
+        let cd_entry_len = 46usize
+            .checked_add(cd_name_len)
+            .and_then(|v| v.checked_add(cd_extra_len))
+            .and_then(|v| v.checked_add(cd_comment_len))
+            .ok_or_else(|| CoreError::Archive("ZIP CD entry length overflow".to_string()))?;
+        let cd_entry_end = cd_pos
+            .checked_add(cd_entry_len)
+            .ok_or_else(|| CoreError::Archive("ZIP CD entry end overflow".to_string()))?;
+        if cd_entry_end > cd_end {
             return Err(CoreError::Archive(
                 "ZIP Central Directory entry extends past CD end".to_string(),
             ));
         }
 
-        let name_bytes = &input_zip[cd_pos + 46..cd_pos + 46 + cd_name_len];
+        let name_end = cd_fixed_end
+            .checked_add(cd_name_len)
+            .ok_or_else(|| CoreError::Archive("ZIP entry name range overflow".to_string()))?;
+        let name_bytes = &input_zip[cd_fixed_end..name_end];
         let name_str = String::from_utf8_lossy(name_bytes);
 
         // Parse corresponding Local File Header.
-        if old_lfh_offset + 30 > input_zip.len() {
+        let lfh_name_start = old_lfh_offset
+            .checked_add(30)
+            .ok_or_else(|| CoreError::Archive("ZIP LFH offset overflow".to_string()))?;
+        if lfh_name_start > input_zip.len() {
             return Err(CoreError::Archive(format!(
                 "Truncated ZIP Local File Header for '{name_str}'"
             )));
@@ -251,14 +300,19 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
         }
 
         let lfh_flags = read_u16_le(input_zip, old_lfh_offset + 6)?;
-        let lfh_name_len = read_u16_le(input_zip, old_lfh_offset + 26)? as usize;
-        let lfh_extra_len = read_u16_le(input_zip, old_lfh_offset + 28)? as usize;
+        let lfh_name_len = usize::from(read_u16_le(input_zip, old_lfh_offset + 26)?);
+        let lfh_extra_len = usize::from(read_u16_le(input_zip, old_lfh_offset + 28)?);
 
-        let lfh_name_start = old_lfh_offset + 30;
-        let lfh_extra_start = lfh_name_start + lfh_name_len;
-        let data_start = lfh_extra_start + lfh_extra_len;
+        let lfh_extra_start = lfh_name_start
+            .checked_add(lfh_name_len)
+            .ok_or_else(|| CoreError::Archive("ZIP LFH name range overflow".to_string()))?;
+        let data_start = lfh_extra_start
+            .checked_add(lfh_extra_len)
+            .ok_or_else(|| CoreError::Archive("ZIP LFH extra range overflow".to_string()))?;
+        let comp_size_usize = usize::try_from(comp_size)
+            .map_err(|_| CoreError::Archive("ZIP compressed size exceeds usize".to_string()))?;
         let data_end = data_start
-            .checked_add(comp_size as usize)
+            .checked_add(comp_size_usize)
             .ok_or_else(|| CoreError::Archive("ZIP entry data offset overflow".to_string()))?;
         if data_end > input_zip.len() {
             return Err(CoreError::Archive(format!(
@@ -282,7 +336,12 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
             } else {
                 4usize
             };
-            let base_data_offset = out.len() + 30 + lfh_name.len() + new_extra.len();
+            let base_data_offset = out
+                .len()
+                .checked_add(30)
+                .and_then(|v| v.checked_add(lfh_name.len()))
+                .and_then(|v| v.checked_add(new_extra.len()))
+                .ok_or_else(|| CoreError::Archive("ZIP alignment offset overflow".to_string()))?;
             let pad = build_alignment_extra(alignment, base_data_offset);
             new_extra.extend_from_slice(&pad);
         }
@@ -295,7 +354,7 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
 
         // Build rewritten Local File Header (clear data-descriptor flag bit 3 and embed exact CRC/sizes).
         let mut lfh_header = [0u8; 30];
-        lfh_header.copy_from_slice(&input_zip[old_lfh_offset..old_lfh_offset + 30]);
+        lfh_header.copy_from_slice(&input_zip[old_lfh_offset..lfh_name_start]);
         let clean_lfh_flags = lfh_flags & !0x0008;
         lfh_header[6..8].copy_from_slice(&clean_lfh_flags.to_le_bytes());
         lfh_header[14..18].copy_from_slice(&crc32.to_le_bytes());
@@ -309,13 +368,13 @@ pub fn zipalign_zip_bytes(input_zip: &[u8]) -> Result<Vec<u8>, CoreError> {
         out.extend_from_slice(entry_data);
 
         // Build updated Central Directory entry.
-        let mut cd_entry = input_zip[cd_pos..cd_pos + cd_entry_len].to_vec();
+        let mut cd_entry = input_zip[cd_pos..cd_entry_end].to_vec();
         let clean_cd_flags = cd_flags & !0x0008;
         cd_entry[8..10].copy_from_slice(&clean_cd_flags.to_le_bytes());
         cd_entry[42..46].copy_from_slice(&new_lfh_offset.to_le_bytes());
         new_cd.extend_from_slice(&cd_entry);
 
-        cd_pos += cd_entry_len;
+        cd_pos = cd_entry_end;
         entry_count = entry_count.checked_add(1).ok_or_else(|| {
             CoreError::Archive("ZIP archive exceeds 65535 entry limit".to_string())
         })?;
@@ -425,14 +484,54 @@ fn load_or_generate_signing_material(
 ) -> Result<SigningMaterial, CoreError> {
     match (key_pem, cert_pem) {
         (Some(k_pem), Some(c_pem)) => {
+            if k_pem.len() > MAX_SIGNING_PEM_BYTES {
+                return Err(CoreError::InvalidInput(format!(
+                    "Private key PEM exceeds maximum size of {MAX_SIGNING_PEM_BYTES} bytes"
+                )));
+            }
+            if c_pem.len() > MAX_SIGNING_PEM_BYTES {
+                return Err(CoreError::InvalidInput(format!(
+                    "Certificate PEM exceeds maximum size of {MAX_SIGNING_PEM_BYTES} bytes"
+                )));
+            }
             let private_key = RsaPrivateKey::from_pkcs8_pem(k_pem)
                 .or_else(|_| RsaPrivateKey::from_pkcs1_pem(k_pem))
                 .map_err(|e| {
                     CoreError::InvalidInput(format!("Invalid RSA private key PEM: {e}"))
                 })?;
+            let key_bits = private_key.n().bits();
+            if key_bits < MIN_RSA_KEY_BITS
+                || private_key.size().saturating_mul(8) < MIN_RSA_KEY_BITS
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "RSA private key must be at least {MIN_RSA_KEY_BITS} bits (got {key_bits} bits)"
+                )));
+            }
             let cert = Certificate::from_pem(c_pem).map_err(|e| {
                 CoreError::InvalidInput(format!("Invalid X.509 certificate PEM: {e}"))
             })?;
+            let derived_spki = SubjectPublicKeyInfoOwned::from_key(private_key.to_public_key())
+                .map_err(|e| {
+                    CoreError::InvalidInput(format!("Failed to derive RSA public key: {e}"))
+                })?
+                .to_der()
+                .map_err(|e| {
+                    CoreError::InvalidInput(format!("Failed to encode RSA public key: {e}"))
+                })?;
+            let cert_spki = cert
+                .tbs_certificate
+                .subject_public_key_info
+                .to_der()
+                .map_err(|e| {
+                    CoreError::InvalidInput(format!(
+                        "Failed to encode certificate public key: {e}"
+                    ))
+                })?;
+            if derived_spki != cert_spki {
+                return Err(CoreError::InvalidInput(
+                    "Private key does not match certificate public key".to_string(),
+                ));
+            }
             build_material_from_parts(private_key, cert)
         }
         (None, None) => {
@@ -617,6 +716,22 @@ fn build_pkcs7_signed_data(
     Ok(der_tlv(0x30, &content_info_body))
 }
 
+fn validate_jar_entry_name(name: &str) -> Result<(), CoreError> {
+    if security::contains_crlf_or_nul(name) || security::contains_control_chars(name) {
+        return Err(CoreError::InvalidInput(format!(
+            "ZIP entry name contains illegal control or newline characters: {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_apk_entry_key(name: &str) -> String {
+    name.replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string()
+}
+
 /// Strips prior v1 signature files, writes fresh `META-INF/MANIFEST.MF`, `META-INF/RSMGR.SF`,
 /// and `META-INF/RSMGR.RSA`, and returns the v1-signed ZIP bytes.
 fn build_v1_signed_zip(
@@ -625,19 +740,42 @@ fn build_v1_signed_zip(
 ) -> Result<Vec<u8>, CoreError> {
     let mut archive = ZipArchive::new(Cursor::new(input_zip))
         .map_err(|e| CoreError::Archive(format!("Failed to open APK ZIP: {e}")))?;
+    if archive.len() > MAX_APK_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "APK exceeds maximum entry limit ({MAX_APK_ENTRIES})"
+        )));
+    }
 
-    let mut out_cursor = Cursor::new(Vec::with_capacity(input_zip.len() + 16_384));
+    let mut out_cursor = Cursor::new(Vec::with_capacity(
+        input_zip
+            .len()
+            .saturating_add(16_384)
+            .min(MAX_APK_FILE_BYTES),
+    ));
     let mut writer = ZipWriter::new(&mut out_cursor);
 
     let mut manifest_entries: Vec<(String, String)> = Vec::new();
+    let mut seen_entry_keys: HashSet<String> = HashSet::new();
+    let mut total_uncompressed: u64 = 0;
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| CoreError::Archive(format!("Failed to read APK entry #{i}: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| CoreError::Archive(format!("Invalid APK entry name #{i}: {e}")))?
+            .into_owned();
         if is_v1_signature_entry(&name) {
             continue;
+        }
+        validate_jar_entry_name(&name)?;
+
+        let norm_key = normalize_apk_entry_key(&name);
+        if !norm_key.is_empty() && !seen_entry_keys.insert(norm_key) {
+            return Err(CoreError::InvalidInput(format!(
+                "Duplicate ZIP entry name in APK: '{name}'"
+            )));
         }
 
         if entry.is_dir() || name.ends_with('/') {
@@ -648,10 +786,15 @@ fn build_v1_signed_zip(
             continue;
         }
 
-        let mut data = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut data)
-            .map_err(|e| CoreError::Archive(format!("Failed to read '{name}' bytes: {e}")))?;
+        let data = security::read_limited(&mut entry, MAX_APK_ENTRY_BYTES).map_err(|e| {
+            CoreError::Archive(format!("Failed to read '{name}' bytes within safety limit: {e}"))
+        })?;
+        total_uncompressed = total_uncompressed.saturating_add(data.len() as u64);
+        if total_uncompressed > MAX_APK_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(CoreError::Archive(format!(
+                "APK uncompressed content exceeds safety limit ({MAX_APK_TOTAL_UNCOMPRESSED_BYTES} bytes)"
+            )));
+        }
 
         let digest_b64 = BASE64_STANDARD.encode(Sha256::digest(&data));
         manifest_entries.push((name.clone(), digest_b64));
@@ -801,7 +944,7 @@ fn apply_v2_signature(
     material: &SigningMaterial,
 ) -> Result<Vec<u8>, CoreError> {
     let eocd = find_eocd(aligned_zip)?;
-    if eocd.cd_offset + eocd.cd_size != eocd.offset {
+    if eocd.cd_offset.checked_add(eocd.cd_size) != Some(eocd.offset) {
         return Err(CoreError::Archive(
             "Expected contiguous Central Directory before EOCD for APK v2 signing".to_string(),
         ));
@@ -877,8 +1020,19 @@ fn apply_v2_signature(
     //   pairs
     //   u64 size_of_block
     //   16-byte magic "APK Sig Block 42"
-    let size_of_block = (pairs.len() + 8 + APK_SIG_BLOCK_MAGIC.len()) as u64;
-    let mut signing_block = Vec::with_capacity(8 + size_of_block as usize);
+    let size_of_block = u64::try_from(
+        pairs
+            .len()
+            .checked_add(8)
+            .and_then(|v| v.checked_add(APK_SIG_BLOCK_MAGIC.len()))
+            .ok_or_else(|| CoreError::Archive("APK signing block size overflow".to_string()))?,
+    )
+    .map_err(|_| CoreError::Archive("APK signing block size overflow".to_string()))?;
+    let total_block_alloc = usize::try_from(size_of_block)
+        .ok()
+        .and_then(|v| v.checked_add(8))
+        .ok_or_else(|| CoreError::Archive("APK signing block allocation overflow".to_string()))?;
+    let mut signing_block = Vec::with_capacity(total_block_alloc);
     signing_block.extend_from_slice(&size_of_block.to_le_bytes());
     signing_block.extend_from_slice(&pairs);
     signing_block.extend_from_slice(&size_of_block.to_le_bytes());
@@ -895,13 +1049,169 @@ fn apply_v2_signature(
     let mut section4_final = section4_orig.to_vec();
     section4_final[16..20].copy_from_slice(&new_cd_offset_u32.to_le_bytes());
 
-    let mut final_apk = Vec::with_capacity(aligned_zip.len() + signing_block.len());
+    let final_cap = aligned_zip
+        .len()
+        .checked_add(signing_block.len())
+        .ok_or_else(|| CoreError::Archive("Final APK size overflow".to_string()))?;
+    let mut final_apk = Vec::with_capacity(final_cap);
     final_apk.extend_from_slice(section1);
     final_apk.extend_from_slice(&signing_block);
     final_apk.extend_from_slice(section3);
     final_apk.extend_from_slice(&section4_final);
 
     Ok(final_apk)
+}
+
+struct AtomicTempGuard {
+    path: Option<PathBuf>,
+}
+
+impl AtomicTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for AtomicTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn read_regular_file_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, CoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput("Path cannot be empty".to_string()));
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Path cannot contain null bytes".to_string(),
+        ));
+    }
+    let meta = fs::metadata(path).map_err(|e| map_io_err(e, path))?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(CoreError::FileTooLarge {
+            size: meta.len(),
+            limit: max_bytes,
+        });
+    }
+    let file = File::open(path).map_err(|e| map_io_err(e, path))?;
+    if !file
+        .metadata()
+        .map_err(|e| map_io_err(e, path))?
+        .is_file()
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Expected a regular file: {}",
+            path.display()
+        )));
+    }
+    security::read_limited(file, max_bytes)
+}
+
+fn check_regular_write_dest(dest_path: &Path) -> Result<(), CoreError> {
+    match fs::symlink_metadata(dest_path) {
+        Ok(lmeta) => {
+            if lmeta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to overwrite symbolic link: {}",
+                    dest_path.display()
+                )));
+            }
+            if lmeta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target output path is a directory: {}",
+                    dest_path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(map_io_err(e, dest_path)),
+    }
+}
+
+fn write_file_atomic_no_symlink(dest_path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    if dest_path.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "Output path cannot be empty".to_string(),
+        ));
+    }
+    if dest_path.to_string_lossy().contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "Output path cannot contain null bytes".to_string(),
+        ));
+    }
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| map_io_err(e, parent))?;
+        }
+    }
+    check_regular_write_dest(dest_path)?;
+
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("output.apk");
+
+    let mut created: Option<(File, PathBuf)> = None;
+    for _ in 0..TEMP_WRITE_ATTEMPTS {
+        let token = security::generate_random_token_hex(12);
+        let candidate = parent.join(format!(".{file_name}.rs_tmp_{token}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(e, &candidate)),
+        }
+    }
+
+    let (mut tmp_file, tmp_path) = created.ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary APK file",
+        ))
+    })?;
+    let mut guard = AtomicTempGuard::new(tmp_path.clone());
+
+    tmp_file
+        .write_all(bytes)
+        .map_err(|e| map_io_err(e, &tmp_path))?;
+    tmp_file.flush().map_err(|e| map_io_err(e, &tmp_path))?;
+    drop(tmp_file);
+
+    check_regular_write_dest(dest_path)?;
+    #[cfg(windows)]
+    {
+        if fs::symlink_metadata(dest_path).is_ok() {
+            fs::remove_file(dest_path).map_err(|e| map_io_err(e, dest_path))?;
+        }
+    }
+    fs::rename(&tmp_path, dest_path).map_err(|e| map_io_err(e, dest_path))?;
+    guard.disarm();
+    Ok(())
 }
 
 fn default_signed_output_path(apk_path: &Path) -> PathBuf {
@@ -922,7 +1232,7 @@ pub fn sign_and_align_apk(
     cert_pem: Option<&str>,
 ) -> Result<ApkSignResult, CoreError> {
     let src_path = Path::new(apk_path);
-    let input_bytes = std::fs::read(src_path).map_err(|e| map_io_err(e, src_path))?;
+    let input_bytes = read_regular_file_limited(src_path, MAX_APK_FILE_BYTES)?;
 
     let material = load_or_generate_signing_material(key_pem, cert_pem)?;
 
@@ -939,12 +1249,7 @@ pub fn sign_and_align_apk(
         Some(p) => PathBuf::from(p),
         None => default_signed_output_path(src_path),
     };
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| map_io_err(e, parent))?;
-        }
-    }
-    std::fs::write(&dest_path, &final_apk).map_err(|e| map_io_err(e, &dest_path))?;
+    write_file_atomic_no_symlink(&dest_path, &final_apk)?;
 
     Ok(ApkSignResult {
         output_path: dest_path.to_string_lossy().into_owned(),
@@ -1027,35 +1332,48 @@ pub fn merge_split_apk(
     auto_sign: bool,
 ) -> Result<ApkSignResult, CoreError> {
     let bundle_src = Path::new(bundle_path);
-    let bundle_bytes = std::fs::read(bundle_src).map_err(|e| map_io_err(e, bundle_src))?;
+    let bundle_bytes = read_regular_file_limited(bundle_src, MAX_APK_FILE_BYTES)?;
 
     let mut bundle_zip = ZipArchive::new(Cursor::new(&bundle_bytes))
         .map_err(|e| CoreError::Archive(format!("Failed to open split APK bundle: {e}")))?;
+    if bundle_zip.len() > MAX_APK_ENTRIES {
+        return Err(CoreError::Archive(format!(
+            "Split APK bundle exceeds maximum entry limit ({MAX_APK_ENTRIES})"
+        )));
+    }
 
     let mut xapk_base_hint: Option<String> = None;
     let mut apk_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut bundle_extracted_bytes: u64 = 0;
 
     for i in 0..bundle_zip.len() {
         let mut entry = bundle_zip.by_index(i).map_err(|e| {
             CoreError::Archive(format!("Failed to read bundle entry #{i}: {e}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| CoreError::Archive(format!("Invalid bundle entry name #{i}: {e}")))?
+            .into_owned();
         if entry.is_dir() || name.ends_with('/') || name.starts_with("__MACOSX/") {
             continue;
         }
         let lower = name.to_ascii_lowercase();
         if lower == "manifest.json" {
-            let mut buf = Vec::new();
-            if entry.read_to_end(&mut buf).is_ok() {
+            if let Ok(buf) = security::read_limited(&mut entry, MAX_XAPK_MANIFEST_BYTES) {
                 xapk_base_hint = extract_xapk_base_filename(&buf);
             }
             continue;
         }
         if lower.ends_with(".apk") {
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf).map_err(|e| {
+            let buf = security::read_limited(&mut entry, MAX_APK_ENTRY_BYTES).map_err(|e| {
                 CoreError::Archive(format!("Failed to read inner APK '{name}': {e}"))
             })?;
+            bundle_extracted_bytes = bundle_extracted_bytes.saturating_add(buf.len() as u64);
+            if bundle_extracted_bytes > MAX_APK_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(CoreError::Archive(format!(
+                    "Split APK bundle exceeds maximum uncompressed limit ({MAX_APK_TOTAL_UNCOMPRESSED_BYTES} bytes)"
+                )));
+            }
             apk_entries.push((name, buf));
         }
     }
@@ -1080,21 +1398,35 @@ pub fn merge_split_apk(
     let mut merged_cursor = Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(&mut merged_cursor);
     let mut seen: HashSet<String> = HashSet::new();
+    let mut total_merged_bytes: u64 = 0;
+    let mut total_merged_entries: usize = 0;
 
     for (is_base, apk_name, apk_bytes) in ordered_apks {
         let mut inner = ZipArchive::new(Cursor::new(apk_bytes)).map_err(|e| {
             CoreError::Archive(format!("Failed to open split APK '{apk_name}': {e}"))
         })?;
         for i in 0..inner.len() {
+            total_merged_entries = total_merged_entries.saturating_add(1);
+            if total_merged_entries > MAX_APK_ENTRIES {
+                return Err(CoreError::Archive(format!(
+                    "Merged APK exceeds maximum entry limit ({MAX_APK_ENTRIES})"
+                )));
+            }
             let mut entry = inner.by_index(i).map_err(|e| {
                 CoreError::Archive(format!("Failed to read '{apk_name}' entry #{i}: {e}"))
             })?;
-            let entry_name = entry.name().to_string();
+            let entry_name = entry
+                .name()
+                .map_err(|e| {
+                    CoreError::Archive(format!("Invalid '{apk_name}' entry name #{i}: {e}"))
+                })?
+                .into_owned();
 
             // Always drop old signatures; in splits also drop duplicate manifest/resources/META-INF.
             if is_v1_signature_entry(&entry_name) {
                 continue;
             }
+            validate_jar_entry_name(&entry_name)?;
             if !is_base {
                 let upper = entry_name.to_ascii_uppercase();
                 if upper == "ANDROIDMANIFEST.XML"
@@ -1119,10 +1451,15 @@ pub fn merge_split_apk(
                 continue;
             }
 
-            let mut data = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut data).map_err(|e| {
+            let data = security::read_limited(&mut entry, MAX_APK_ENTRY_BYTES).map_err(|e| {
                 CoreError::Archive(format!("Failed to read '{entry_name}' from '{apk_name}': {e}"))
             })?;
+            total_merged_bytes = total_merged_bytes.saturating_add(data.len() as u64);
+            if total_merged_bytes > MAX_APK_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(CoreError::Archive(format!(
+                    "Merged APK exceeds maximum uncompressed limit ({MAX_APK_TOTAL_UNCOMPRESSED_BYTES} bytes)"
+                )));
+            }
 
             let method = if should_store_uncompressed(&entry_name, entry.compression()) {
                 CompressionMethod::Stored
@@ -1145,18 +1482,23 @@ pub fn merge_split_apk(
 
     let merged_bytes = merged_cursor.into_inner();
     let out_path = Path::new(output_apk_path);
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| map_io_err(e, parent))?;
-        }
-    }
 
     if auto_sign {
-        std::fs::write(out_path, &merged_bytes).map_err(|e| map_io_err(e, out_path))?;
-        sign_and_align_apk(output_apk_path, Some(output_apk_path), None, None)
+        let material = load_or_generate_signing_material(None, None)?;
+        let v1_zip = build_v1_signed_zip(&merged_bytes, &material)?;
+        let aligned_zip = zipalign_zip_bytes(&v1_zip)?;
+        let final_apk = apply_v2_signature(&aligned_zip, &material)?;
+        write_file_atomic_no_symlink(out_path, &final_apk)?;
+        Ok(ApkSignResult {
+            output_path: output_apk_path.to_string(),
+            aligned: true,
+            v1_signed: true,
+            v2_signed: true,
+            cert_sha256: material.cert_sha256,
+        })
     } else {
         let aligned = zipalign_zip_bytes(&merged_bytes)?;
-        std::fs::write(out_path, &aligned).map_err(|e| map_io_err(e, out_path))?;
+        write_file_atomic_no_symlink(out_path, &aligned)?;
         Ok(ApkSignResult {
             output_path: output_apk_path.to_string(),
             aligned: true,
@@ -1208,25 +1550,97 @@ fn parse_pm_packages_output(stdout: &str) -> Vec<InstalledAppEntry> {
     apps
 }
 
-/// Lists installed Android packages via `pm list packages -f`.
-/// On non-Android / desktop environments where `pm` is unavailable, gracefully returns `Ok(Vec::new())`.
-pub fn list_installed_apks() -> Result<Vec<InstalledAppEntry>, CoreError> {
-    let output = Command::new("pm")
-        .args(["list", "packages", "-f"])
-        .output()
-        .or_else(|_| {
-            Command::new("/system/bin/pm")
-                .args(["list", "packages", "-f"])
-                .output()
-        });
+fn resolve_trusted_pm_binary() -> PathBuf {
+    let trusted = Path::new("/system/bin/pm");
+    if fs::metadata(trusted).is_ok_and(|meta| meta.is_file()) {
+        trusted.to_path_buf()
+    } else {
+        PathBuf::from("pm")
+    }
+}
 
-    let Ok(output) = output else {
+fn spawn_bounded_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.len() < max_bytes {
+                        let keep = (max_bytes - out.len()).min(n);
+                        out.extend_from_slice(&buf[..keep]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(out);
+    });
+    rx
+}
+
+/// Lists installed Android packages via `/system/bin/pm list packages -f` (falling back to `pm`).
+/// Enforces execution timeout and bounded output capture; returns `Ok(Vec::new())` on desktop hosts.
+pub fn list_installed_apks() -> Result<Vec<InstalledAppEntry>, CoreError> {
+    let pm_bin = resolve_trusted_pm_binary();
+    let Ok(mut child) = Command::new(&pm_bin)
+        .args(["list", "packages", "-f"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
         return Ok(Vec::new());
     };
-    if !output.status.success() {
+
+    let stdout_rx = child
+        .stdout
+        .take()
+        .map(|s| spawn_bounded_reader(s, PM_MAX_OUTPUT_BYTES));
+    let stderr_rx = child
+        .stderr
+        .take()
+        .map(|s| spawn_bounded_reader(s, PM_MAX_OUTPUT_BYTES));
+
+    let deadline = Instant::now() + PM_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(Vec::new());
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(Vec::new());
+            }
+        }
+    };
+
+    if let Some(rx) = stderr_rx {
+        let _ = rx.recv_timeout(Duration::from_millis(250));
+    }
+    if !status.success() {
         return Ok(Vec::new());
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(rx) = stdout_rx else {
+        return Ok(Vec::new());
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let Ok(stdout_bytes) = rx.recv_timeout(remaining.min(Duration::from_secs(2))) else {
+        return Ok(Vec::new());
+    };
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     Ok(parse_pm_packages_output(&stdout))
 }
 

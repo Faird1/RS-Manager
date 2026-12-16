@@ -20,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 
+import "./BottomToolbar.css";
 export interface BottomToolbarProps {
   selectedCount: number;
   activePaneLabel: string;
@@ -44,131 +45,8 @@ export interface BottomToolbarProps {
   onClearSelection: () => void;
 }
 
-const RS_TOOLBAR_STYLE_ID = "rs-bottom-toolbar-styles";
 
-const RS_TOOLBAR_CSS = `
-.rs-bottom-cell {
-  position: relative;
-  min-width: 0;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.md3-bottom-action.is-primary {
-  color: var(--md-sys-color-primary);
-  font-weight: 600;
-}
-.md3-bottom-action.is-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
-}
-.md3-bottom-action.is-danger {
-  color: var(--md-sys-color-error);
-  font-weight: 600;
-}
-.md3-bottom-action.is-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
-}
-.md3-bottom-action.is-open {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-.md3-bottom-action-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rs-bottom-popover {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  min-width: 188px;
-  max-width: calc(100vw - 16px);
-  padding: 6px;
-  border-radius: var(--md-sys-shape-corner-lg);
-  background: var(--md-sys-color-surface-container-high);
-  color: var(--md-sys-color-on-surface);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  box-shadow: var(--md-sys-elevation-3);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  z-index: 45;
-  animation: rs-popover-up 0.14s cubic-bezier(0.2, 0, 0, 1);
-}
-.rs-bottom-popover--center {
-  left: 50%;
-  transform: translateX(-50%);
-  animation-name: rs-popover-up-center;
-}
-.rs-bottom-popover--right {
-  right: 2px;
-}
-@keyframes rs-popover-up {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes rs-popover-up-center {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 6px);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, 0);
-  }
-}
-.rs-bottom-popover-item {
-  width: 100%;
-  min-height: 40px;
-  padding: 0 12px;
-  border: none;
-  border-radius: var(--md-sys-shape-corner-md);
-  background: transparent;
-  color: var(--md-sys-color-on-surface);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.12s ease;
-}
-.rs-bottom-popover-item:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-on-surface) 9%, transparent);
-}
-.rs-bottom-popover-item:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-.rs-bottom-popover-item--subtle {
-  color: var(--md-sys-color-on-surface-variant);
-}
-.rs-bottom-popover-divider {
-  height: 1px;
-  margin: 3px 6px;
-  background: var(--md-sys-color-outline-variant);
-}
-`;
 
-function ensureToolbarStyles() {
-  if (typeof document === "undefined") return;
-  if (document.getElementById(RS_TOOLBAR_STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = RS_TOOLBAR_STYLE_ID;
-  style.textContent = RS_TOOLBAR_CSS;
-  document.head.appendChild(style);
-}
 
 export function BottomToolbar({
   selectedCount,
@@ -196,9 +74,6 @@ export function BottomToolbar({
   const [openMenu, setOpenMenu] = useState<"create" | "more" | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    ensureToolbarStyles();
-  }, []);
 
   const hasSelection = selectedCount > 0;
 

@@ -11,6 +11,7 @@ use pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use rand::RngCore;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
+use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
 use sha2::{Digest, Sha256};
 use x509_cert::builder::{Builder as _, CertificateBuilder, Profile};
@@ -23,9 +24,13 @@ use x509_cert::Certificate;
 use crate::apk::sign;
 use crate::error::{map_io_err, CoreError};
 use crate::models::{ApkSignResult, SigningKeyInfo};
+use crate::security;
 
 pub const BUILTIN_KEY_ID: &str = "builtin-rs-manager";
 const BUILTIN_KEY_NAME: &str = "RS Manager Built-in Key";
+const MAX_KEYSTORE_META_BYTES: usize = 64 * 1024;
+const MAX_KEYSTORE_PEM_BYTES: usize = 256 * 1024;
+const MIN_RSA_KEY_BITS: usize = 2048;
 
 static KEYSTORE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -33,23 +38,8 @@ fn keystore_lock() -> &'static Mutex<()> {
     KEYSTORE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn keystores_root_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("RS_MANAGER_DATA_DIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("keystores");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed)
-                .join(".config")
-                .join("rs-manager")
-                .join("keystores");
-        }
-    }
-    PathBuf::from("/tmp/rs-manager-keystores")
+fn keystores_root_dir() -> Result<PathBuf, CoreError> {
+    Ok(security::resolve_private_data_dir()?.join("keystores"))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -77,6 +67,11 @@ fn is_valid_key_id(id: &str) -> bool {
 }
 
 fn validate_key_id(id: &str) -> Result<&str, CoreError> {
+    if security::contains_control_chars(id) {
+        return Err(CoreError::InvalidInput(
+            "Signing key ID cannot contain control characters".to_string(),
+        ));
+    }
     let trimmed = id.trim();
     if !is_valid_key_id(trimmed) {
         return Err(CoreError::InvalidInput(format!(
@@ -112,12 +107,12 @@ fn generate_key_id(name: &str) -> String {
 }
 
 fn escape_dn_value(raw: &str) -> Result<String, CoreError> {
-    let trimmed = raw.trim();
-    if trimmed.contains('\0') || trimmed.contains('\r') || trimmed.contains('\n') {
+    if security::contains_control_chars(raw) {
         return Err(CoreError::InvalidInput(
-            "Certificate DN field cannot contain newlines or null bytes".to_string(),
+            "Certificate DN field cannot contain control characters".to_string(),
         ));
     }
+    let trimmed = raw.trim();
     let mut out = String::with_capacity(trimmed.len());
     for (idx, ch) in trimmed.chars().enumerate() {
         let needs_escape = matches!(ch, ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=')
@@ -134,9 +129,28 @@ fn parse_and_verify_keypair(
     key_pem: &str,
     cert_pem: &str,
 ) -> Result<(String, String), CoreError> {
+    if key_pem.len() > MAX_KEYSTORE_PEM_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "Private key PEM exceeds maximum size of {MAX_KEYSTORE_PEM_BYTES} bytes"
+        )));
+    }
+    if cert_pem.len() > MAX_KEYSTORE_PEM_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "Certificate PEM exceeds maximum size of {MAX_KEYSTORE_PEM_BYTES} bytes"
+        )));
+    }
+
     let private_key = RsaPrivateKey::from_pkcs8_pem(key_pem)
         .or_else(|_| RsaPrivateKey::from_pkcs1_pem(key_pem))
         .map_err(|e| CoreError::InvalidInput(format!("Invalid RSA private key PEM: {e}")))?;
+
+    let key_bits = private_key.n().bits();
+    if key_bits < MIN_RSA_KEY_BITS || private_key.size().saturating_mul(8) < MIN_RSA_KEY_BITS {
+        return Err(CoreError::InvalidInput(format!(
+            "RSA private key must be at least {MIN_RSA_KEY_BITS} bits (got {key_bits} bits)"
+        )));
+    }
+
     let cert = Certificate::from_pem(cert_pem)
         .map_err(|e| CoreError::InvalidInput(format!("Invalid X.509 certificate PEM: {e}")))?;
 
@@ -170,36 +184,68 @@ fn write_key_entry_unlocked(
     key_pem: &str,
     cert_pem: &str,
 ) -> Result<(), CoreError> {
-    let dir = keystores_root_dir().join(&info.id);
-    fs::create_dir_all(&dir).map_err(|e| map_io_err(e, &dir))?;
+    let valid_id = validate_key_id(&info.id)?;
+    let data_dir = security::resolve_private_data_dir()?;
+    security::ensure_private_dir(&data_dir)?;
+    let root = data_dir.join("keystores");
+    security::ensure_private_dir(&root)?;
+
+    let dir = root.join(valid_id);
+    security::ensure_private_dir(&dir)?;
 
     let key_path = dir.join("key.pem");
     let cert_path = dir.join("cert.pem");
     let meta_path = dir.join("meta.json");
-
-    fs::write(&key_path, key_pem).map_err(|e| map_io_err(e, &key_path))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
-    }
-    fs::write(&cert_path, cert_pem).map_err(|e| map_io_err(e, &cert_path))?;
 
     let meta_json = serde_json::to_string_pretty(info)
         .map_err(|e| CoreError::InvalidInput(format!("Failed to serialize key metadata: {e}")))?;
-    fs::write(&meta_path, meta_json).map_err(|e| map_io_err(e, &meta_path))?;
+
+    let write_res = (|| -> Result<(), CoreError> {
+        security::write_private_file_atomic(&key_path, key_pem.as_bytes())?;
+        security::write_private_file_atomic(&cert_path, cert_pem.as_bytes())?;
+        security::write_private_file_atomic(&meta_path, meta_json.as_bytes())?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(err);
+    }
     Ok(())
 }
 
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        .unwrap_or(false)
+}
+
 fn load_key_meta_from_dir(dir: &Path) -> Option<SigningKeyInfo> {
+    let dir_meta = fs::symlink_metadata(dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let dir_name = dir.file_name()?.to_str()?;
+    if !is_valid_key_id(dir_name) || dir_name == BUILTIN_KEY_ID {
+        return None;
+    }
+
     let meta_path = dir.join("meta.json");
     let key_path = dir.join("key.pem");
     let cert_path = dir.join("cert.pem");
-    if !meta_path.is_file() || !key_path.is_file() || !cert_path.is_file() {
+    if !is_regular_non_symlink_file(&meta_path)
+        || !is_regular_non_symlink_file(&key_path)
+        || !is_regular_non_symlink_file(&cert_path)
+    {
         return None;
     }
-    let raw = fs::read_to_string(&meta_path).ok()?;
+
+    let raw = security::read_private_file_to_string_limited(&meta_path, MAX_KEYSTORE_META_BYTES)
+        .ok()?;
     let mut info: SigningKeyInfo = serde_json::from_str(&raw).ok()?;
+    if !is_valid_key_id(&info.id) || info.id != dir_name {
+        return None;
+    }
     info.is_builtin = false;
     Some(info)
 }
@@ -224,7 +270,26 @@ pub fn list_signing_keys() -> Result<Vec<SigningKeyInfo>, CoreError> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let mut keys = vec![builtin_key_info()?];
-    let root = keystores_root_dir();
+    let root = keystores_root_dir()?;
+
+    match fs::symlink_metadata(&root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to read symlinked keystores directory: {}",
+                    root.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Keystores path is not a directory: {}",
+                    root.display()
+                )));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(keys),
+        Err(e) => return Err(map_io_err(e, &root)),
+    }
 
     let read_dir = match fs::read_dir(&root) {
         Ok(rd) => rd,
@@ -236,11 +301,15 @@ pub fn list_signing_keys() -> Result<Vec<SigningKeyInfo>, CoreError> {
     for item in read_dir {
         let Ok(entry) = item else { continue };
         let path = entry.path();
-        if path.is_dir() {
-            if let Some(info) = load_key_meta_from_dir(&path) {
-                if info.id != BUILTIN_KEY_ID {
-                    user_keys.push(info);
-                }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if let Some(info) = load_key_meta_from_dir(&path) {
+            if info.id != BUILTIN_KEY_ID {
+                user_keys.push(info);
             }
         }
     }
@@ -262,6 +331,21 @@ pub fn generate_signing_key(
     common_name: &str,
     organization: &str,
 ) -> Result<SigningKeyInfo, CoreError> {
+    if security::contains_control_chars(name) {
+        return Err(CoreError::InvalidInput(
+            "Signing key name cannot contain control characters".to_string(),
+        ));
+    }
+    if security::contains_control_chars(common_name) {
+        return Err(CoreError::InvalidInput(
+            "Certificate common name cannot contain control characters".to_string(),
+        ));
+    }
+    if security::contains_control_chars(organization) {
+        return Err(CoreError::InvalidInput(
+            "Certificate organization cannot contain control characters".to_string(),
+        ));
+    }
     let trimmed_name = name.trim();
     if trimmed_name.is_empty() {
         return Err(CoreError::InvalidInput(
@@ -349,6 +433,11 @@ pub fn import_signing_key(
     key_pem: &str,
     cert_pem: &str,
 ) -> Result<SigningKeyInfo, CoreError> {
+    if security::contains_control_chars(name) {
+        return Err(CoreError::InvalidInput(
+            "Signing key name cannot contain control characters".to_string(),
+        ));
+    }
     let trimmed_name = name.trim();
     if trimmed_name.is_empty() {
         return Err(CoreError::InvalidInput(
@@ -386,11 +475,29 @@ pub fn delete_signing_key(id: &str) -> Result<(), CoreError> {
     let _guard = keystore_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = keystores_root_dir().join(valid_id);
-    if !dir.exists() {
-        return Err(CoreError::NotFound(format!(
-            "Signing key '{valid_id}' not found"
-        )));
+    let root = keystores_root_dir()?;
+    security::reject_symlink(&root)?;
+    let dir = root.join(valid_id);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::PermissionDenied(format!(
+                    "Refusing to delete symlinked signing key directory: {}",
+                    dir.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(CoreError::NotFound(format!(
+                    "Signing key '{valid_id}' not found"
+                )));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(CoreError::NotFound(format!(
+                "Signing key '{valid_id}' not found"
+            )));
+        }
+        Err(e) => return Err(map_io_err(e, &dir)),
     }
     fs::remove_dir_all(&dir).map_err(|e| map_io_err(e, &dir))?;
     Ok(())
@@ -403,6 +510,11 @@ pub fn sign_apk_with_key_id(
     output_path: Option<&str>,
     key_id: &str,
 ) -> Result<ApkSignResult, CoreError> {
+    if security::contains_control_chars(key_id) {
+        return Err(CoreError::InvalidInput(
+            "Signing key ID cannot contain control characters".to_string(),
+        ));
+    }
     let trimmed_id = key_id.trim();
     if trimmed_id.is_empty() || trimmed_id == BUILTIN_KEY_ID {
         return sign::sign_and_align_apk(apk_path, output_path, None, None);
@@ -413,18 +525,40 @@ pub fn sign_apk_with_key_id(
         let _guard = keystore_lock()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = keystores_root_dir().join(valid_id);
-        if !dir.is_dir() {
-            return Err(CoreError::NotFound(format!(
-                "Signing key '{valid_id}' not found"
-            )));
+        let root = keystores_root_dir()?;
+        security::reject_symlink(&root)?;
+        let dir = root.join(valid_id);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(CoreError::PermissionDenied(format!(
+                        "Refusing to read symlinked signing key directory: {}",
+                        dir.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(CoreError::NotFound(format!(
+                        "Signing key '{valid_id}' not found"
+                    )));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(CoreError::NotFound(format!(
+                    "Signing key '{valid_id}' not found"
+                )));
+            }
+            Err(e) => return Err(map_io_err(e, &dir)),
         }
         let key_path = dir.join("key.pem");
         let cert_path = dir.join("cert.pem");
-        let key_pem = fs::read_to_string(&key_path).map_err(|e| map_io_err(e, &key_path))?;
-        let cert_pem = fs::read_to_string(&cert_path).map_err(|e| map_io_err(e, &cert_path))?;
+        let key_pem = security::read_private_file_zeroizing(&key_path, MAX_KEYSTORE_PEM_BYTES)?;
+        let cert_pem =
+            security::read_private_file_to_string_limited(&cert_path, MAX_KEYSTORE_PEM_BYTES)?;
         (key_pem, cert_pem)
     };
 
-    sign::sign_and_align_apk(apk_path, output_path, Some(&key_pem), Some(&cert_pem))
+    // Defense-in-depth: re-verify key strength and key/cert match before signing.
+    parse_and_verify_keypair(key_pem.as_str(), &cert_pem)?;
+
+    sign::sign_and_align_apk(apk_path, output_path, Some(key_pem.as_str()), Some(&cert_pem))
 }
