@@ -8,3 +8,4 @@ crates/lool-tauri/gen/
 *.keystore
 *.jks
 keystore.properties
+dist-apk/

@@ -51,9 +51,17 @@ pub fn default_bookmarks() -> Vec<BookmarkPath> {
         push_if_new("lool", lool_path.to_path_buf());
     }
 
+    if let Some(app_dir) = std::env::var_os("LOOL_APP_DATA_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(app_dir);
+        if p.is_dir() {
+            push_if_new("Песочница", p);
+        }
+    }
+
     let android_storage = Path::new(ANDROID_STORAGE_PATH);
-    if android_storage.is_dir() {
-        push_if_new("Storage", android_storage.to_path_buf());
+    if android_storage.exists() || cfg!(target_os = "android") {
+        push_if_new("Память телефона", android_storage.to_path_buf());
+        push_if_new("Загрузки", android_storage.join("Download"));
     }
 
     let tmp_path = Path::new("/tmp");
@@ -381,6 +389,18 @@ fn resolve_default_dir() -> Result<PathBuf, CoreError> {
         if home.is_dir() && fs::read_dir(&home).is_ok() {
             return normalize_lexical(&home);
         }
+    }
+
+    if let Some(app_dir) = std::env::var_os("LOOL_APP_DATA_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(app_dir);
+        if p.is_dir() && fs::read_dir(&p).is_ok() {
+            return normalize_lexical(&p);
+        }
+    }
+
+    let android_app_files = Path::new("/data/user/0/dev.lool.filemanager/files");
+    if android_app_files.is_dir() && fs::read_dir(android_app_files).is_ok() {
+        return Ok(android_app_files.to_path_buf());
     }
 
     std::env::current_dir().map_err(CoreError::Io)

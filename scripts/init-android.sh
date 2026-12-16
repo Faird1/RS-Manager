@@ -23,7 +23,11 @@ if [ ! -d "$ANDROID_GEN_DIR" ]; then
   echo "==> Initializing Tauri Android project in $TAURI_DIR..."
   (
     cd "$TAURI_DIR"
-    cargo tauri android init --ci
+    if command -v tauri >/dev/null 2>&1; then
+      tauri android init --ci --skip-targets-install
+    else
+      cargo tauri android init --ci --skip-targets-install
+    fi
   )
 else
   echo "==> Android project already exists at $ANDROID_GEN_DIR, skipping init."
@@ -100,3 +104,96 @@ if content != original:
 else:
     print("AndroidManifest.xml already contains required external storage permissions.")
 PY
+
+MAIN_ACTIVITY_PATH="$(find "$ANDROID_GEN_DIR/app/src/main/java" -name "MainActivity.kt" -print -quit || true)"
+if [ -n "$MAIN_ACTIVITY_PATH" ] && [ -f "$MAIN_ACTIVITY_PATH" ]; then
+  echo "==> Patching $MAIN_ACTIVITY_PATH for WindowInsets & storage access prompt..."
+  python3 - "$MAIN_ACTIVITY_PATH" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+activity_path = Path(sys.argv[1])
+original = activity_path.read_text(encoding="utf-8")
+
+pkg_match = re.search(r"^\s*(package\s+[^\r\n]+)", original, re.MULTILINE)
+package_line = pkg_match.group(1).strip() if pkg_match else "package dev.lool.filemanager"
+
+has_edge_to_edge = "enableEdgeToEdge" in original
+edge_import = "import androidx.activity.enableEdgeToEdge\n" if has_edge_to_edge else ""
+edge_call = "        enableEdgeToEdge()\n" if has_edge_to_edge else ""
+
+new_content = f"""{package_line}
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.view.View
+import android.view.WindowInsets
+{edge_import}
+class MainActivity : TauriActivity() {{
+    override fun onCreate(savedInstanceState: Bundle?) {{
+{edge_call}        super.onCreate(savedInstanceState)
+
+        window.decorView.setBackgroundColor(Color.parseColor("#0d1117"))
+
+        val rootView: View? = findViewById(android.R.id.content)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && rootView != null) {{
+            rootView.setOnApplyWindowInsetsListener {{ view, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.ime()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }}
+        }}
+
+        requestStoragePermissionsIfNeeded()
+    }}
+
+    private fun requestStoragePermissionsIfNeeded() {{
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+            if (!Environment.isExternalStorageManager()) {{
+                try {{
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }} catch (_: Exception) {{
+                    try {{
+                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }} catch (_: Exception) {{
+                    }}
+                }}
+            }}
+        }} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+            val missing = arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ).filter {{ checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }}
+            if (missing.isNotEmpty()) {{
+                requestPermissions(missing.toTypedArray(), 1001)
+            }}
+        }}
+    }}
+}}
+"""
+
+if new_content != original:
+    activity_path.write_text(new_content, encoding="utf-8")
+    print(f"Updated {activity_path}.")
+else:
+    print(f"{activity_path} is already up to date.")
+PY
+else
+  echo "Warning: MainActivity.kt not found under $ANDROID_GEN_DIR/app/src/main/java" >&2
+fi

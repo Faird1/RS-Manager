@@ -88,9 +88,18 @@ async fn write_text_file(path: String, content: String) -> Result<FileEntry, Api
     run_blocking(move || core_write_text_file(&path, &content)).await
 }
 
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Ok(app_dir) = app.path().app_data_dir() {
+                let _ = std::fs::create_dir_all(&app_dir);
+                std::env::set_var("LOOL_APP_DATA_DIR", &app_dir);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_bookmarks,
             list_dir,
