@@ -1,7 +1,8 @@
+import "./styles/md3-tokens.css";
+import "./styles/md3-components.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import "./styles/index.css";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

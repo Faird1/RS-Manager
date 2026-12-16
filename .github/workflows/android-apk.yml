@@ -7,10 +7,15 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -24,11 +29,7 @@ jobs:
       - name: Build frontend UI
         working-directory: ui
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+          npm ci || npm install
           npm run build
 
       - name: Install host build prerequisites
@@ -57,7 +58,7 @@ jobs:
         with:
           workspaces: |
             .
-            crates/lool-tauri
+            crates/rs-tauri
 
       - name: Configure Android SDK, NDK & licenses
         run: |
@@ -84,29 +85,63 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "Using Android SDK at $SDK_DIR and NDK at $NDK_PATH"
 
-      - name: Initialize Android project and storage permissions
+      - name: Initialize Android project and permissions
         run: |
           chmod +x scripts/init-android.sh
           ./scripts/init-android.sh
 
       - name: Build Android APK (aarch64 debug-signed)
-        working-directory: crates/lool-tauri
+        working-directory: crates/rs-tauri
         run: tauri android build --apk --debug --target aarch64 --ci
 
-      - name: Package APK artifact
+      - name: Package APK
         run: |
-          find crates/lool-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
-          APK_SRC="$(find crates/lool-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
+          APK_SRC="$(find crates/rs-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "No APK generated" >&2
             exit 1
           fi
-          cp "$APK_SRC" crates/lool-tauri/gen/android/lool-v0.1.0-arm64-debug.apk
-          ls -lh crates/lool-tauri/gen/android/lool-v0.1.0-arm64-debug.apk
+          cp "$APK_SRC" crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk
+          ls -lh crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: lool-android-apk
-          path: crates/lool-tauri/gen/android/lool-v0.1.0-arm64-debug.apk
-          if-no-files-found: error
+      - name: Publish APK to rolling GitHub Release (latest-apk)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_FILE="crates/rs-tauri/gen/android/rs-manager-v0.1.0-arm64.apk"
+          RELEASE_TAG="latest-apk"
+          RELEASE_TITLE="RS Manager — Latest Android APK"
+          DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/rs-manager-v0.1.0-arm64.apk"
+          RELEASE_NOTES="$(cat <<EOF
+          Автоматическая сборка **RS Manager** (Android \`arm64-v8a\`, Material Design 3).
+
+          - **Прямая ссылка на скачивание:** [${APK_FILE##*/}](${DOWNLOAD_URL})
+          - **Коммит:** \`${GITHUB_SHA}\`
+          - **Сборка:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          EOF
+          )"
+
+          if gh release view "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit "$RELEASE_TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          else
+            gh release create "$RELEASE_TAG" "$APK_FILE" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES" \
+              --target "${GITHUB_SHA}" \
+              --latest
+          fi
+
+          {
+            echo "### RS Manager Android APK готов"
+            echo ""
+            echo "- **Прямая ссылка на скачивание APK:** ${DOWNLOAD_URL}"
+            echo "- **Страница релиза:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"

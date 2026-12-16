@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TAURI_DIR="$ROOT_DIR/crates/lool-tauri"
+TAURI_DIR="$ROOT_DIR/crates/rs-tauri"
 ANDROID_GEN_DIR="$TAURI_DIR/gen/android"
 MANIFEST_PATH="$ANDROID_GEN_DIR/app/src/main/AndroidManifest.xml"
 
@@ -38,7 +38,7 @@ if [ ! -f "$MANIFEST_PATH" ]; then
   exit 1
 fi
 
-echo "==> Ensuring storage permissions in $MANIFEST_PATH..."
+echo "==> Ensuring storage, network, and package query permissions in $MANIFEST_PATH..."
 python3 - "$MANIFEST_PATH" <<'PY'
 import re
 import sys
@@ -60,6 +60,18 @@ permissions = [
     (
         "android.permission.MANAGE_EXTERNAL_STORAGE",
         '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />',
+    ),
+    (
+        "android.permission.INTERNET",
+        '<uses-permission android:name="android.permission.INTERNET" />',
+    ),
+    (
+        "android.permission.ACCESS_WIFI_STATE",
+        '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+    ),
+    (
+        "android.permission.QUERY_ALL_PACKAGES",
+        '<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />',
     ),
 ]
 
@@ -98,11 +110,19 @@ if "android:requestLegacyExternalStorage=" not in content and "<application" in 
         count=1,
     )
 
+if "android:usesCleartextTraffic=" not in content and "<application" in content:
+    content = re.sub(
+        r"(<application\b)",
+        r'\1\n        android:usesCleartextTraffic="true"',
+        content,
+        count=1,
+    )
+
 if content != original:
     manifest_path.write_text(content, encoding="utf-8")
-    print("Updated AndroidManifest.xml with external storage permissions.")
+    print("Updated AndroidManifest.xml with storage, network, and package query permissions.")
 else:
-    print("AndroidManifest.xml already contains required external storage permissions.")
+    print("AndroidManifest.xml already contains all required permissions.")
 PY
 
 MAIN_ACTIVITY_PATH="$(find "$ANDROID_GEN_DIR/app/src/main/java" -name "MainActivity.kt" -print -quit || true)"
@@ -117,7 +137,7 @@ activity_path = Path(sys.argv[1])
 original = activity_path.read_text(encoding="utf-8")
 
 pkg_match = re.search(r"^\s*(package\s+[^\r\n]+)", original, re.MULTILINE)
-package_line = pkg_match.group(1).strip() if pkg_match else "package dev.lool.filemanager"
+package_line = pkg_match.group(1).strip() if pkg_match else "package dev.rsmanager.app"
 
 has_edge_to_edge = "enableEdgeToEdge" in original
 edge_import = "import androidx.activity.enableEdgeToEdge\n" if has_edge_to_edge else ""

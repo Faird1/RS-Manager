@@ -1,17 +1,43 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ApiErrorPayload,
+  ApkEditMetaRequest,
+  ApkInfo,
+  ApkSignResult,
+  ArchiveFormat,
+  ArscStringEntry,
+  ArscUpdateItem,
+  BatchRenamePreviewItem,
+  BatchRenameRule,
   BookmarkPath,
   CreateEntryRequest,
   DeleteEntriesRequest,
+  DexClassSummary,
+  DexStringHit,
+  DirDiffItem,
   DirListing,
+  EncodedTextDocument,
+  EntryProperties,
   FileEntry,
+  HexBytePatch,
+  HexChunk,
+  InstalledAppEntry,
   ListDirRequest,
+  MediaPreview,
+  NetConnectionConfig,
   OpStats,
   ReadTextFileRequest,
   RenameEntryRequest,
+  SearchHit,
+  SearchQuery,
+  ShellCommandResult,
+  SortBy,
+  SqliteDbOverview,
+  SqliteTablePage,
+  TextDiffResult,
   TextDocument,
   TransferEntriesRequest,
+  WifiShareStatus,
   WriteTextFileRequest,
 } from "./types";
 
@@ -66,7 +92,7 @@ function parseTauriError(err: unknown): ApiError {
   return new ApiError("unknown_error", String(err));
 }
 
-async function callCommand<T>(
+export async function callCommand<T>(
   cmd: string,
   payload: Record<string, unknown>,
 ): Promise<T> {
@@ -122,70 +148,529 @@ async function callCommand<T>(
   return (await response.json()) as T;
 }
 
-export function getBookmarks(): Promise<BookmarkPath[]> {
+// ============================================================================
+// 1. VFS, Archive, Batch Rename, Properties, Search & Diff (`snake_case` API)
+// ============================================================================
+
+export function default_bookmarks(): Promise<BookmarkPath[]> {
+  return callCommand<BookmarkPath[]>("default_bookmarks", {});
+}
+
+export function get_bookmarks(): Promise<BookmarkPath[]> {
   return callCommand<BookmarkPath[]>("get_bookmarks", {});
 }
 
-export function listDir(req: ListDirRequest): Promise<DirListing> {
+export function list_dir(
+  path: string | null = null,
+  show_hidden = false,
+  sort_by: SortBy = "name",
+): Promise<DirListing> {
   return callCommand<DirListing>("list_dir", {
-    path: req.path,
-    show_hidden: req.show_hidden,
-    sort_by: req.sort_by,
+    path,
+    show_hidden,
+    sort_by,
   });
+}
+
+export function copy_entries(
+  sources: string[],
+  target_dir: string,
+  overwrite = false,
+): Promise<OpStats> {
+  return callCommand<OpStats>("copy_entries", {
+    sources,
+    target_dir,
+    overwrite,
+  });
+}
+
+export function move_entries(
+  sources: string[],
+  target_dir: string,
+  overwrite = false,
+): Promise<OpStats> {
+  return callCommand<OpStats>("move_entries", {
+    sources,
+    target_dir,
+    overwrite,
+  });
+}
+
+export function delete_entries(paths: string[]): Promise<OpStats> {
+  return callCommand<OpStats>("delete_entries", { paths });
+}
+
+export function create_dir(
+  parent_dir: string,
+  name: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("create_dir", { parent_dir, name });
+}
+
+export function create_file(
+  parent_dir: string,
+  name: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("create_file", { parent_dir, name });
+}
+
+export function rename_entry(
+  path: string,
+  new_name: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("rename_entry", { path, new_name });
+}
+
+export function read_text_file(
+  path: string,
+  max_bytes: number | null = null,
+): Promise<TextDocument> {
+  return callCommand<TextDocument>("read_text_file", { path, max_bytes });
+}
+
+export function write_text_file(
+  path: string,
+  content: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("write_text_file", { path, content });
+}
+
+export function create_archive(
+  sources: string[],
+  archive_path: string,
+  format: ArchiveFormat,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("create_archive", {
+    sources,
+    archive_path,
+    format,
+  });
+}
+
+export function extract_archive(
+  archive_path: string,
+  target_dir: string,
+  overwrite = false,
+): Promise<OpStats> {
+  return callCommand<OpStats>("extract_archive", {
+    archive_path,
+    target_dir,
+    overwrite,
+  });
+}
+
+export function batch_rename_preview(
+  paths: string[],
+  rule: BatchRenameRule,
+): Promise<BatchRenamePreviewItem[]> {
+  return callCommand<BatchRenamePreviewItem[]>("batch_rename_preview", {
+    paths,
+    rule,
+  });
+}
+
+export function batch_rename_apply(
+  paths: string[],
+  rule: BatchRenameRule,
+): Promise<OpStats> {
+  return callCommand<OpStats>("batch_rename_apply", { paths, rule });
+}
+
+export function get_entry_properties(
+  path: string,
+  compute_hashes = false,
+): Promise<EntryProperties> {
+  return callCommand<EntryProperties>("get_entry_properties", {
+    path,
+    compute_hashes,
+  });
+}
+
+export function set_permissions(
+  path: string,
+  mode_octal: string,
+  recursive = false,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("set_permissions", {
+    path,
+    mode_octal,
+    recursive,
+  });
+}
+
+export function create_symlink(
+  target_path: string,
+  link_path: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("create_symlink", {
+    target_path,
+    link_path,
+  });
+}
+
+export function search_entries(query: SearchQuery): Promise<SearchHit[]> {
+  return callCommand<SearchHit[]>("search_entries", { query });
+}
+
+export function diff_text_files(
+  left_path: string,
+  right_path: string,
+): Promise<TextDiffResult> {
+  return callCommand<TextDiffResult>("diff_text_files", {
+    left_path,
+    right_path,
+  });
+}
+
+export function diff_directories(
+  left_dir: string,
+  right_dir: string,
+): Promise<DirDiffItem[]> {
+  return callCommand<DirDiffItem[]>("diff_directories", {
+    left_dir,
+    right_dir,
+  });
+}
+
+export function set_root_mode(enabled: boolean): Promise<void> {
+  return callCommand<void>("set_root_mode", { enabled });
+}
+
+export function get_root_mode(): Promise<boolean> {
+  return callCommand<boolean>("get_root_mode", {});
+}
+
+// ============================================================================
+// 2. APK Reverse-Engineering, AXML, ARSC, DEX & Signing (`snake_case` API)
+// ============================================================================
+
+export function inspect_apk(apk_path: string): Promise<ApkInfo> {
+  return callCommand<ApkInfo>("inspect_apk", { apk_path });
+}
+
+export function decompile_axml(path_or_vfs: string): Promise<string> {
+  return callCommand<string>("decompile_axml", { path_or_vfs });
+}
+
+export function save_axml_in_apk(
+  apk_path: string,
+  entry_name: string,
+  xml_text: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("save_axml_in_apk", {
+    apk_path,
+    entry_name,
+    xml_text,
+  });
+}
+
+export function edit_apk_metadata(
+  req: ApkEditMetaRequest,
+): Promise<ApkSignResult> {
+  return callCommand<ApkSignResult>("edit_apk_metadata", { req });
+}
+
+export function list_arsc_strings(
+  apk_path: string,
+  locale_filter: string | null = null,
+  query: string | null = null,
+): Promise<ArscStringEntry[]> {
+  return callCommand<ArscStringEntry[]>("list_arsc_strings", {
+    apk_path,
+    locale_filter,
+    query,
+  });
+}
+
+export function update_arsc_strings(
+  apk_path: string,
+  updates: ArscUpdateItem[],
+  auto_sign = true,
+): Promise<ApkSignResult> {
+  return callCommand<ApkSignResult>("update_arsc_strings", {
+    apk_path,
+    updates,
+    auto_sign,
+  });
+}
+
+export function list_dex_classes(
+  apk_or_dex_path: string,
+  query: string | null = null,
+): Promise<DexClassSummary[]> {
+  return callCommand<DexClassSummary[]>("list_dex_classes", {
+    apk_or_dex_path,
+    query,
+  });
+}
+
+export function disassemble_dex_class(
+  apk_or_dex_path: string,
+  dex_name: string | null,
+  class_descriptor: string,
+): Promise<string> {
+  return callCommand<string>("disassemble_dex_class", {
+    apk_or_dex_path,
+    dex_name,
+    class_descriptor,
+  });
+}
+
+export function search_dex_strings(
+  apk_or_dex_path: string,
+  query: string,
+  use_regex = false,
+): Promise<DexStringHit[]> {
+  return callCommand<DexStringHit[]>("search_dex_strings", {
+    apk_or_dex_path,
+    query,
+    use_regex,
+  });
+}
+
+export function replace_dex_strings(
+  apk_or_dex_path: string,
+  dex_name: string | null,
+  find: string,
+  replace: string,
+  auto_sign = true,
+): Promise<OpStats> {
+  return callCommand<OpStats>("replace_dex_strings", {
+    apk_or_dex_path,
+    dex_name,
+    find,
+    replace,
+    auto_sign,
+  });
+}
+
+export function sign_and_align_apk(
+  apk_path: string,
+  output_path: string | null = null,
+  key_pem: string | null = null,
+  cert_pem: string | null = null,
+): Promise<ApkSignResult> {
+  return callCommand<ApkSignResult>("sign_and_align_apk", {
+    apk_path,
+    output_path,
+    key_pem,
+    cert_pem,
+  });
+}
+
+export function merge_split_apk(
+  bundle_path: string,
+  output_apk_path: string,
+  auto_sign = true,
+): Promise<ApkSignResult> {
+  return callCommand<ApkSignResult>("merge_split_apk", {
+    bundle_path,
+    output_apk_path,
+    auto_sign,
+  });
+}
+
+export function list_installed_apks(): Promise<InstalledAppEntry[]> {
+  return callCommand<InstalledAppEntry[]>("list_installed_apks", {});
+}
+
+// ============================================================================
+// 3. Editors, Hex, Media, SQLite, Network, Wi-Fi Share & Shell (`snake_case` API)
+// ============================================================================
+
+export function read_encoded_text(
+  path: string,
+  encoding: string | null = null,
+): Promise<EncodedTextDocument> {
+  return callCommand<EncodedTextDocument>("read_encoded_text", {
+    path,
+    encoding,
+  });
+}
+
+export function write_encoded_text(
+  path: string,
+  content: string,
+  encoding: string,
+  line_ending: string,
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("write_encoded_text", {
+    path,
+    content,
+    encoding,
+    line_ending,
+  });
+}
+
+export function read_hex_chunk(
+  path: string,
+  offset: number,
+  length: number,
+): Promise<HexChunk> {
+  return callCommand<HexChunk>("read_hex_chunk", { path, offset, length });
+}
+
+export function patch_hex_bytes(
+  path: string,
+  patches: HexBytePatch[],
+): Promise<FileEntry> {
+  return callCommand<FileEntry>("patch_hex_bytes", { path, patches });
+}
+
+export function search_hex_bytes(
+  path: string,
+  pattern_hex_or_ascii: string,
+  is_hex = false,
+  max_hits = 200,
+): Promise<number[]> {
+  return callCommand<number[]>("search_hex_bytes", {
+    path,
+    pattern_hex_or_ascii,
+    is_hex,
+    max_hits,
+  });
+}
+
+export function read_media_preview(
+  path: string,
+  max_bytes: number | null = null,
+): Promise<MediaPreview> {
+  return callCommand<MediaPreview>("read_media_preview", { path, max_bytes });
+}
+
+export function inspect_sqlite_db(path: string): Promise<SqliteDbOverview> {
+  return callCommand<SqliteDbOverview>("inspect_sqlite_db", { path });
+}
+
+export function query_sqlite_table(
+  path: string,
+  table_name: string,
+  offset: number,
+  limit: number,
+): Promise<SqliteTablePage> {
+  return callCommand<SqliteTablePage>("query_sqlite_table", {
+    path,
+    table_name,
+    offset,
+    limit,
+  });
+}
+
+export function list_net_connections(): Promise<NetConnectionConfig[]> {
+  return callCommand<NetConnectionConfig[]>("list_net_connections", {});
+}
+
+export function save_net_connection(
+  config: NetConnectionConfig,
+): Promise<NetConnectionConfig> {
+  return callCommand<NetConnectionConfig>("save_net_connection", { config });
+}
+
+export function delete_net_connection(id: string): Promise<void> {
+  return callCommand<void>("delete_net_connection", { id });
+}
+
+export function net_list_dir(
+  conn_id: string,
+  remote_path: string,
+): Promise<DirListing> {
+  return callCommand<DirListing>("net_list_dir", { conn_id, remote_path });
+}
+
+export function net_download_to_local(
+  conn_id: string,
+  remote_path: string,
+  local_target_dir: string,
+): Promise<OpStats> {
+  return callCommand<OpStats>("net_download_to_local", {
+    conn_id,
+    remote_path,
+    local_target_dir,
+  });
+}
+
+export function net_upload_from_local(
+  conn_id: string,
+  local_source_path: string,
+  remote_target_dir: string,
+): Promise<OpStats> {
+  return callCommand<OpStats>("net_upload_from_local", {
+    conn_id,
+    local_source_path,
+    remote_target_dir,
+  });
+}
+
+export function start_wifi_share(
+  shared_dir: string,
+  port: number | null = null,
+): Promise<WifiShareStatus> {
+  return callCommand<WifiShareStatus>("start_wifi_share", {
+    shared_dir,
+    port,
+  });
+}
+
+export function stop_wifi_share(): Promise<WifiShareStatus> {
+  return callCommand<WifiShareStatus>("stop_wifi_share", {});
+}
+
+export function wifi_share_status(): Promise<WifiShareStatus> {
+  return callCommand<WifiShareStatus>("wifi_share_status", {});
+}
+
+export function run_shell_command(
+  command: string,
+  cwd: string | null = null,
+  use_root = false,
+): Promise<ShellCommandResult> {
+  return callCommand<ShellCommandResult>("run_shell_command", {
+    command,
+    cwd,
+    use_root,
+  });
+}
+
+// ============================================================================
+// 4. Existing Object-Style camelCase Wrappers (Backwards Compatibility)
+// ============================================================================
+
+export function getBookmarks(): Promise<BookmarkPath[]> {
+  return get_bookmarks();
+}
+
+export function listDir(req: ListDirRequest): Promise<DirListing> {
+  return list_dir(req.path, req.show_hidden, req.sort_by);
 }
 
 export function copyEntries(req: TransferEntriesRequest): Promise<OpStats> {
-  return callCommand<OpStats>("copy_entries", {
-    sources: req.sources,
-    target_dir: req.target_dir,
-    overwrite: req.overwrite,
-  });
+  return copy_entries(req.sources, req.target_dir, req.overwrite);
 }
 
 export function moveEntries(req: TransferEntriesRequest): Promise<OpStats> {
-  return callCommand<OpStats>("move_entries", {
-    sources: req.sources,
-    target_dir: req.target_dir,
-    overwrite: req.overwrite,
-  });
+  return move_entries(req.sources, req.target_dir, req.overwrite);
 }
 
 export function deleteEntries(req: DeleteEntriesRequest): Promise<OpStats> {
-  return callCommand<OpStats>("delete_entries", {
-    paths: req.paths,
-  });
+  return delete_entries(req.paths);
 }
 
 export function createDir(req: CreateEntryRequest): Promise<FileEntry> {
-  return callCommand<FileEntry>("create_dir", {
-    parent_dir: req.parent_dir,
-    name: req.name,
-  });
+  return create_dir(req.parent_dir, req.name);
 }
 
 export function createFile(req: CreateEntryRequest): Promise<FileEntry> {
-  return callCommand<FileEntry>("create_file", {
-    parent_dir: req.parent_dir,
-    name: req.name,
-  });
+  return create_file(req.parent_dir, req.name);
 }
 
 export function renameEntry(req: RenameEntryRequest): Promise<FileEntry> {
-  return callCommand<FileEntry>("rename_entry", {
-    path: req.path,
-    new_name: req.new_name,
-  });
+  return rename_entry(req.path, req.new_name);
 }
 
 export function readTextFile(req: ReadTextFileRequest): Promise<TextDocument> {
-  return callCommand<TextDocument>("read_text_file", {
-    path: req.path,
-  });
+  return read_text_file(req.path, req.max_bytes ?? null);
 }
 
 export function writeTextFile(req: WriteTextFileRequest): Promise<FileEntry> {
-  return callCommand<FileEntry>("write_text_file", {
-    path: req.path,
-    content: req.content,
-  });
+  return write_text_file(req.path, req.content);
 }

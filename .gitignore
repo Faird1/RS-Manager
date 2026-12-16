@@ -1,7 +1,7 @@
 target/
 node_modules/
 ui/dist/
-crates/lool-tauri/gen/
+crates/rs-tauri/gen/
 .DS_Store
 *.apk
 *.aab
