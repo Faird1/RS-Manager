@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -12,6 +13,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  CornerDownLeft,
   CornerLeftUp,
   CornerUpLeft,
   Cpu,
@@ -320,6 +322,52 @@ const RS_PANE_CSS = `
   font-size: 10px;
   color: var(--md-sys-color-outline);
   user-select: none;
+}
+.rs-popover-pathform {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.rs-popover-pathform:focus-within {
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-surface);
+}
+.rs-popover-pathform input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.rs-popover-pathform input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.72;
+}
+.rs-popover-pathgo {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-xs);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.rs-popover-pathgo:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .rs-popover-filter {
   display: flex;
@@ -812,6 +860,7 @@ export function FilePane({
   onToggleHidden,
 }: FilePaneProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [pathDraft, setPathDraft] = useState(pane.currentPath || "/");
   const pathbarRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -822,6 +871,12 @@ export function FilePane({
   useEffect(() => {
     ensurePaneStyles();
   }, []);
+
+  useEffect(() => {
+    if (popoverOpen) {
+      setPathDraft(pane.currentPath || "/");
+    }
+  }, [popoverOpen, pane.currentPath]);
 
   // Close popover on outside pointerdown or Escape
   useEffect(() => {
@@ -1107,6 +1162,37 @@ export function FilePane({
             )}
           </div>
 
+          {/* Direct Path Jump Input */}
+          <form
+            className="rs-popover-pathform"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              const next = pathDraft.trim();
+              if (!next) return;
+              onNavigate(next);
+              setPopoverOpen(false);
+            }}
+          >
+            <input
+              type="text"
+              value={pathDraft}
+              placeholder="/storage/emulated/0/..."
+              aria-label="Перейти по пути"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setPathDraft(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="rs-popover-pathgo"
+              disabled={!pathDraft.trim()}
+              aria-label="Перейти"
+              title="Перейти по пути (Enter)"
+            >
+              <CornerDownLeft size={13} />
+            </button>
+          </form>
+
           {/* Clickable Breadcrumb Segments */}
           <div className="rs-popover-crumbs" aria-label="Путь каталога">
             {parsedPath.segments.map((seg, idx) => {
@@ -1209,7 +1295,7 @@ export function FilePane({
         </div>
       )}
 
-      {/* MT Manager Dense File List */}
+      {/* Dense Dual-Pane File List */}
       <div className="rs-file-list" role="list" data-testid="pane-list">
         {pane.error && (
           <div className="rs-pane-error" role="alert">
@@ -1286,7 +1372,7 @@ export function FilePane({
               onClick={(e) => handleRowClick(e, entry)}
               onContextMenu={(e) => handleRowContextMenu(e, entry)}
             >
-              {/* Left 34x34px icon badge — 1-tap multi-select (MT Manager ergonomics) */}
+              {/* Left 34x34px icon badge — 1-tap multi-select */}
               <button
                 type="button"
                 role="checkbox"

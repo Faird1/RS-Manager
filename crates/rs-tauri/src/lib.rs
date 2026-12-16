@@ -3,8 +3,9 @@ use rs_core::{
     ArscUpdateItem, BatchRenamePreviewItem, BatchRenameRule, BookmarkPath, CoreError,
     DexClassSummary, DexStringHit, DirDiffItem, DirListing, EncodedTextDocument, EntryProperties,
     FileEntry, HexBytePatch, HexChunk, InstalledAppEntry, MediaPreview, NetConnectionConfig,
-    OpStats, SearchHit, SearchQuery, ShellCommandResult, SortBy, SqliteDbOverview, SqliteTablePage,
-    TextDiffResult, TextDocument, WifiShareStatus,
+    OpStats, SearchHit, SearchQuery, ShellCommandResult, SigningKeyInfo, SortBy, SqliteDbOverview,
+    SqliteTablePage, StorageAnalysis, TextDiffResult, TextDocument, TextTransformResult,
+    WifiShareStatus,
 };
 use tauri::Manager;
 
@@ -446,6 +447,86 @@ async fn run_shell_command(
     run_blocking(move || rs_core::run_shell_command(&command, cwd.as_deref(), use_root)).await
 }
 
+// --- Storage Analyzer, Bookmarks, Privilege Mode, Multi-Keystore & Dev Toolbox ---
+
+#[tauri::command(rename_all = "snake_case")]
+async fn analyze_storage(path: String, top_n: Option<usize>) -> Result<StorageAnalysis, ApiError> {
+    run_blocking(move || rs_core::analyze_storage(&path, top_n)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn clean_empty_dirs(path: String, dry_run: bool) -> Result<Vec<String>, ApiError> {
+    run_blocking(move || rs_core::clean_empty_dirs(&path, dry_run)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn list_user_bookmarks() -> Result<Vec<BookmarkPath>, ApiError> {
+    run_blocking(rs_core::list_user_bookmarks).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn add_user_bookmark(label: String, path: String) -> Result<Vec<BookmarkPath>, ApiError> {
+    run_blocking(move || rs_core::add_user_bookmark(&label, &path)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn remove_user_bookmark(path: String) -> Result<Vec<BookmarkPath>, ApiError> {
+    run_blocking(move || rs_core::remove_user_bookmark(&path)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_privilege_mode(mode: String) -> Result<String, ApiError> {
+    rs_core::set_privilege_mode(&mode).map_err(ApiError::from)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn get_privilege_mode() -> Result<String, ApiError> {
+    Ok(rs_core::get_privilege_mode())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn list_signing_keys() -> Result<Vec<SigningKeyInfo>, ApiError> {
+    run_blocking(rs_core::list_signing_keys).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn generate_signing_key(
+    name: String,
+    common_name: String,
+    organization: String,
+) -> Result<SigningKeyInfo, ApiError> {
+    run_blocking(move || rs_core::generate_signing_key(&name, &common_name, &organization)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn import_signing_key(
+    name: String,
+    key_pem: String,
+    cert_pem: String,
+) -> Result<SigningKeyInfo, ApiError> {
+    run_blocking(move || rs_core::import_signing_key(&name, &key_pem, &cert_pem)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn delete_signing_key(id: String) -> Result<(), ApiError> {
+    run_blocking(move || rs_core::delete_signing_key(&id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn sign_apk_with_key_id(
+    apk_path: String,
+    output_path: Option<String>,
+    key_id: String,
+) -> Result<ApkSignResult, ApiError> {
+    run_blocking(move || rs_core::sign_apk_with_key_id(&apk_path, output_path.as_deref(), &key_id))
+        .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn transform_text(input: String, operation: String) -> Result<TextTransformResult, ApiError> {
+    run_blocking(move || rs_core::transform_text(&input, &operation)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -481,6 +562,13 @@ pub fn run() {
             diff_directories,
             set_root_mode,
             get_root_mode,
+            analyze_storage,
+            clean_empty_dirs,
+            list_user_bookmarks,
+            add_user_bookmark,
+            remove_user_bookmark,
+            set_privilege_mode,
+            get_privilege_mode,
             // APK Toolkit
             inspect_apk,
             decompile_axml,
@@ -495,7 +583,12 @@ pub fn run() {
             sign_and_align_apk,
             merge_split_apk,
             list_installed_apks,
-            // Editors, SQLite, Network, Wi-Fi Share, Shell
+            list_signing_keys,
+            generate_signing_key,
+            import_signing_key,
+            delete_signing_key,
+            sign_apk_with_key_id,
+            // Editors, SQLite, Network, Wi-Fi Share, Shell & Dev Toolbox
             read_encoded_text,
             write_encoded_text,
             read_hex_chunk,
@@ -514,6 +607,7 @@ pub fn run() {
             stop_wifi_share,
             wifi_share_status,
             run_shell_command,
+            transform_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RS Manager tauri application");

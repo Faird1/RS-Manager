@@ -7,12 +7,15 @@ export type PaneId = "left" | "right";
 export type ThemeMode = "dark" | "light" | "system";
 
 export type ThemeSeed =
+  | "system"
   | "ocean"
   | "emerald"
   | "indigo"
   | "amber"
   | "crimson"
   | "violet";
+
+export type PrivilegeMode = "normal" | "root" | "shizuku";
 
 export type ApkStudioTab =
   | "overview"
@@ -326,6 +329,42 @@ export interface ShellCommandResult {
   used_root: boolean;
 }
 
+// --- Storage Analyzer, Multi-Keystore & Dev Toolbox Models ---
+
+export interface StorageItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  file_count: number;
+  percent: number;
+}
+
+export interface StorageAnalysis {
+  root_path: string;
+  total_size: number;
+  total_files: number;
+  total_dirs: number;
+  empty_dirs: string[];
+  children: StorageItem[];
+  largest_files: StorageItem[];
+}
+
+export interface SigningKeyInfo {
+  id: string;
+  name: string;
+  subject: string;
+  sha256_fingerprint: string;
+  created_unix: number;
+  is_builtin: boolean;
+}
+
+export interface TextTransformResult {
+  operation: string;
+  output: string;
+  byte_length: number;
+}
+
 // --- Disjoint Wave-2 Modal Mount Contracts ---
 
 export interface ApkStudioModalProps {
@@ -333,6 +372,11 @@ export interface ApkStudioModalProps {
   apkPath: string | null;
   initialTab?: ApkStudioTab;
   targetPaneDir: string;
+  privilegeMode?: PrivilegeMode;
+  selectedSigningKeyId?: string;
+  keystoreRefreshToken?: number;
+  onInstallApk?: (apkPath: string) => void;
+  onOpenKeystoreManager?: () => void;
   onClose: () => void;
   onOpenInCodeEditor: (virtualOrLocalPath: string) => void;
   onNavigatePane: (virtualOrLocalPath: string) => void;
@@ -353,6 +397,7 @@ export type ActiveToolModal =
 export interface ToolsModalHostProps {
   activeTool: ActiveToolModal;
   rootMode: boolean;
+  privilegeMode?: PrivilegeMode;
   onClose: () => void;
   onOpenVirtualPath: (pane: PaneId, vfsPath: string) => void;
   onSwitchToHex: (path: string) => void;

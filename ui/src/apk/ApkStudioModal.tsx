@@ -85,6 +85,11 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
     apkPath,
     initialTab,
     targetPaneDir,
+    privilegeMode,
+    selectedSigningKeyId,
+    keystoreRefreshToken,
+    onInstallApk,
+    onOpenKeystoreManager,
     onClose,
     onOpenInCodeEditor,
     onNavigatePane,
@@ -333,6 +338,8 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
             <ApkOverviewTab
               apkPath={currentApkPath}
               reloadToken={reloadToken}
+              privilegeMode={privilegeMode}
+              onInstallApk={onInstallApk}
               onNavigatePane={handleNavigateArchive}
               onSwitchTab={handleSwitchStudioTab}
               onInfoLoaded={setCachedInfo}
@@ -367,6 +374,9 @@ export function ApkStudioModal(props: ApkStudioModalProps) {
               apkInfo={cachedInfo}
               targetPaneDir={targetPaneDir}
               initialSection={signSection}
+              selectedSigningKeyId={selectedSigningKeyId}
+              keystoreRefreshToken={keystoreRefreshToken}
+              onOpenKeystoreManager={onOpenKeystoreManager}
               onOpenApk={handleSelectApk}
               onRefreshPanes={onRefreshPanes}
               onApkMutated={handleApkMutated}
@@ -390,7 +400,7 @@ export default ApkStudioModal;
 
 const APK_STUDIO_CSS = `
 /* ==========================================================================
-   MT Manager APK Studio — Native Android Material Design 3
+   RS Manager APK Studio — Native Android Material Design 3
    Supports Light & Dark Material You, 390px+ mobile with zero overflow
    ========================================================================== */
 .apks-backdrop {

@@ -1,11 +1,12 @@
 pub mod media_hex_db;
 pub mod net_shell;
+pub mod toolbox;
 
 use crate::error::CoreError;
 use crate::models::{
     DirListing, EncodedTextDocument, FileEntry, HexBytePatch, HexChunk, MediaPreview,
     NetConnectionConfig, OpStats, ShellCommandResult, SqliteDbOverview, SqliteTablePage,
-    WifiShareStatus,
+    TextTransformResult, WifiShareStatus,
 };
 
 pub fn read_encoded_text(
@@ -108,4 +109,8 @@ pub fn run_shell_command(
     use_root: bool,
 ) -> Result<ShellCommandResult, CoreError> {
     net_shell::run_shell_command(command, cwd, use_root)
+}
+
+pub fn transform_text(input: &str, operation: &str) -> Result<TextTransformResult, CoreError> {
+    toolbox::transform_text(input, operation)
 }

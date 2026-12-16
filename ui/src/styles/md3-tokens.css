@@ -1,13 +1,15 @@
+@import "./fonts.css";
+
 /*
  * RS Manager — Material Design 3 (Material You) Design Tokens
  * Generated via @material/material-color-utilities HCT engine (ui/src/theme/md3DynamicTheme.ts)
  * Themes: data-theme="dark" (default) | "light"
- * Seeds:  data-seed="ocean" (default, #1A73E8) | "emerald" | "indigo" | "amber" | "crimson" | "violet"
+ * Seeds:  data-seed="system" (Android 12+ Monet) | "ocean" (default, #1A73E8) | "emerald" | "indigo" | "amber" | "crimson" | "violet"
  */
 
 :root {
   /* Typography */
-  --font-sans: "Roboto", system-ui, -apple-system, sans-serif;
+  --font-sans: "RS Sans", "Google Sans Flex", "Google Sans", "Roboto", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
   /* Shape Scale */
@@ -75,12 +77,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #e6cc1d;
-  --rs-apk: #38d99f;
-  --rs-archive: #ffa48f;
-  --rs-code: #8dc6ff;
-  --rs-media: #ff9ae3;
-  --rs-binary: #a5b1c8;
+  --rs-folder: #d9c85a;
+  --rs-apk: #71d2c0;
+  --rs-archive: #ffad95;
+  --rs-code: #96c5fa;
+  --rs-media: #eface0;
+  --rs-binary: #aeb6c8;
 }
 
 /* Dark Seed: emerald (#0F8A5F) */
@@ -129,12 +131,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #e6cc1d;
-  --rs-apk: #48da8b;
-  --rs-archive: #ffa854;
-  --rs-code: #33d1f7;
-  --rs-media: #ffa1ad;
-  --rs-binary: #9db4c4;
+  --rs-folder: #d9c85a;
+  --rs-apk: #7ed2aa;
+  --rs-archive: #fdb160;
+  --rs-code: #7ccce8;
+  --rs-media: #ffa9b9;
+  --rs-binary: #a9b8c5;
 }
 
 /* Dark Seed: indigo (#3F51B5) */
@@ -183,12 +185,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #ffc070;
-  --rs-apk: #38d99f;
-  --rs-archive: #ffa48f;
-  --rs-code: #8dc6ff;
-  --rs-media: #ff9ae3;
-  --rs-binary: #a7b0c8;
+  --rs-folder: #ffb95a;
+  --rs-apk: #71d2c0;
+  --rs-archive: #ffad95;
+  --rs-code: #96c5fa;
+  --rs-media: #eface0;
+  --rs-binary: #b0b6c8;
 }
 
 /* Dark Seed: amber (#B86E00) */
@@ -237,12 +239,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #ffc163;
-  --rs-apk: #8cd35b;
-  --rs-archive: #ffa762;
-  --rs-code: #33d1f7;
-  --rs-media: #ffa1ad;
-  --rs-binary: #a9b0c9;
+  --rs-folder: #fabb57;
+  --rs-apk: #8dd099;
+  --rs-archive: #ffaf6e;
+  --rs-code: #7ccce8;
+  --rs-media: #ffa9b9;
+  --rs-binary: #b1b5c8;
 }
 
 /* Dark Seed: crimson (#C62828) */
@@ -291,12 +293,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #ffc070;
-  --rs-apk: #8cd35b;
-  --rs-archive: #ffa58a;
-  --rs-code: #8dc6ff;
-  --rs-media: #ffa1ae;
-  --rs-binary: #a9b0c9;
+  --rs-folder: #ffb95a;
+  --rs-apk: #8dd099;
+  --rs-archive: #ffad92;
+  --rs-code: #96c5fa;
+  --rs-media: #ffa9b9;
+  --rs-binary: #b1b5c8;
 }
 
 /* Dark Seed: violet (#6750A4) */
@@ -345,12 +347,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #ffc070;
-  --rs-apk: #38d99f;
-  --rs-archive: #ffa48f;
-  --rs-code: #8dc6ff;
-  --rs-media: #ff9ae3;
-  --rs-binary: #a9b0c9;
+  --rs-folder: #ffb95a;
+  --rs-apk: #71d2c0;
+  --rs-archive: #ffad95;
+  --rs-code: #96c5fa;
+  --rs-media: #eface0;
+  --rs-binary: #b1b5c8;
 }
 
 /* ==========================================================================
@@ -407,12 +409,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #887700;
-  --rs-apk: #007753;
-  --rs-archive: #c44a2e;
-  --rs-code: #0072b4;
-  --rs-media: #af4d99;
-  --rs-binary: #626e83;
+  --rs-folder: #807304;
+  --rs-apk: #007063;
+  --rs-archive: #a8563d;
+  --rs-code: #3a6b9b;
+  --rs-media: #935a89;
+  --rs-binary: #656d7d;
 }
 
 /* Light Seed: emerald (#0F8A5F) */
@@ -460,12 +462,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #887700;
-  --rs-apk: #007844;
-  --rs-archive: #aa5f00;
-  --rs-code: #00778f;
-  --rs-media: #bf4a5f;
-  --rs-binary: #5a707f;
+  --rs-folder: #807304;
+  --rs-apk: #157150;
+  --rs-archive: #9b5f14;
+  --rs-code: #07728a;
+  --rs-media: #a15666;
+  --rs-binary: #616f7b;
 }
 
 /* Light Seed: indigo (#3F51B5) */
@@ -513,12 +515,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #a06c21;
-  --rs-apk: #007753;
-  --rs-archive: #c44a2e;
-  --rs-code: #0072b4;
-  --rs-media: #af4d99;
-  --rs-binary: #646d82;
+  --rs-folder: #9e6605;
+  --rs-apk: #007063;
+  --rs-archive: #a8563d;
+  --rs-code: #3b6b9b;
+  --rs-media: #935a89;
+  --rs-binary: #676d7e;
 }
 
 /* Light Seed: amber (#B86E00) */
@@ -566,12 +568,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #a06d0c;
-  --rs-apk: #377600;
-  --rs-archive: #b05c00;
-  --rs-code: #00778f;
-  --rs-media: #bf4a5f;
-  --rs-binary: #656c84;
+  --rs-folder: #9a6800;
+  --rs-apk: #2f7041;
+  --rs-archive: #a05d1e;
+  --rs-code: #07728a;
+  --rs-media: #a15666;
+  --rs-binary: #676d7e;
 }
 
 /* Light Seed: crimson (#C62828) */
@@ -619,12 +621,12 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #a06c21;
-  --rs-apk: #377600;
-  --rs-archive: #c34b24;
-  --rs-code: #0072b4;
-  --rs-media: #be4a61;
-  --rs-binary: #656c84;
+  --rs-folder: #9e6605;
+  --rs-apk: #2f7041;
+  --rs-archive: #a7563a;
+  --rs-code: #3b6b9b;
+  --rs-media: #a15666;
+  --rs-binary: #676d7e;
 }
 
 /* Light Seed: violet (#6750A4) */
@@ -672,10 +674,10 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-shadow: #000000;
 
-  --rs-folder: #a06c21;
-  --rs-apk: #007753;
-  --rs-archive: #c44a2e;
-  --rs-code: #0072b4;
-  --rs-media: #af4d99;
-  --rs-binary: #656c84;
+  --rs-folder: #9e6605;
+  --rs-apk: #007063;
+  --rs-archive: #a8563d;
+  --rs-code: #3b6b9b;
+  --rs-media: #935a89;
+  --rs-binary: #676d7e;
 }

@@ -13,10 +13,12 @@ import {
 import {
   edit_apk_metadata,
   inspect_apk,
+  list_signing_keys,
   merge_split_apk,
   sign_and_align_apk,
+  sign_apk_with_key_id,
 } from "../api";
-import type { ApkInfo, ApkSignResult } from "../types";
+import type { ApkInfo, ApkSignResult, SigningKeyInfo } from "../types";
 import { formatApiError } from "../utils/format";
 
 export type SignCloneSection = "clone" | "sign" | "merge";
@@ -26,6 +28,9 @@ export interface ApkSignCloneTabProps {
   apkInfo: ApkInfo | null;
   targetPaneDir: string;
   initialSection?: SignCloneSection;
+  selectedSigningKeyId?: string;
+  keystoreRefreshToken?: number;
+  onOpenKeystoreManager?: () => void;
   onOpenApk: (apkPath: string) => void;
   onRefreshPanes: () => void;
   onApkMutated: () => void;
@@ -151,6 +156,9 @@ export function ApkSignCloneTab({
   apkInfo,
   targetPaneDir,
   initialSection = "clone",
+  selectedSigningKeyId,
+  keystoreRefreshToken = 0,
+  onOpenKeystoreManager,
   onOpenApk,
   onRefreshPanes,
   onApkMutated,
@@ -176,12 +184,44 @@ export function ApkSignCloneTab({
   const [cloneResult, setCloneResult] = useState<ApkSignResult | null>(null);
 
   // --- Sign & Zipalign State ---
-  const [signMode, setSignMode] = useState<"builtin" | "custom">("builtin");
+  const [signMode, setSignMode] = useState<"keystore" | "custom">("keystore");
+  const [signingKeys, setSigningKeys] = useState<SigningKeyInfo[]>([]);
+  const [selectedKeyId, setSelectedKeyId] = useState<string>(
+    selectedSigningKeyId || "builtin-rs-manager",
+  );
+  const [loadingKeys, setLoadingKeys] = useState(false);
   const [signOutputPath, setSignOutputPath] = useState("");
   const [keyPem, setKeyPem] = useState("");
   const [certPem, setCertPem] = useState("");
   const [signBusy, setSignBusy] = useState(false);
   const [signResult, setSignResult] = useState<ApkSignResult | null>(null);
+
+  const loadSigningKeys = useCallback(async () => {
+    setLoadingKeys(true);
+    try {
+      const keys = await list_signing_keys();
+      setSigningKeys(keys);
+      setSelectedKeyId((prev) => {
+        if (keys.some((k) => k.id === prev)) return prev;
+        return keys[0]?.id ?? "builtin-rs-manager";
+      });
+    } catch {
+      // Fall back gracefully to built-in key if list_signing_keys fails
+    } finally {
+      setLoadingKeys(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSigningKeys();
+  }, [loadSigningKeys, keystoreRefreshToken]);
+
+  useEffect(() => {
+    if (selectedSigningKeyId) {
+      setSelectedKeyId(selectedSigningKeyId);
+      setSignMode("keystore");
+    }
+  }, [selectedSigningKeyId]);
 
   // --- Merge Split APK (.xapk / .apks) State ---
   const [bundlePath, setBundlePath] = useState(() =>
@@ -313,12 +353,19 @@ export function ApkSignCloneTab({
     setSignBusy(true);
     setSignResult(null);
     try {
-      const result = await sign_and_align_apk(
-        apkPath,
-        signOutputPath.trim() || null,
-        signMode === "custom" ? keyPem.trim() : null,
-        signMode === "custom" ? certPem.trim() : null,
-      );
+      const result =
+        signMode === "keystore"
+          ? await sign_apk_with_key_id(
+              apkPath,
+              signOutputPath.trim() || null,
+              selectedKeyId || "builtin-rs-manager",
+            )
+          : await sign_and_align_apk(
+              apkPath,
+              signOutputPath.trim() || null,
+              keyPem.trim(),
+              certPem.trim(),
+            );
       setSignResult(result);
       onNotify("success", `APK выровнен и подписан: ${result.output_path}`);
       onRefreshPanes();
@@ -606,17 +653,29 @@ export function ApkSignCloneTab({
           ) : (
             <div className="apks-form-grid">
               <div className="apks-field">
-                <span className="apks-label">Ключ подписи</span>
+                <div className="apks-card-header">
+                  <span className="apks-label">Ключ подписи</span>
+                  {onOpenKeystoreManager && (
+                    <button
+                      type="button"
+                      className="apks-btn-tonal apks-btn-xs"
+                      onClick={onOpenKeystoreManager}
+                    >
+                      <KeyRound size={14} />
+                      <span>Менеджер ключей</span>
+                    </button>
+                  )}
+                </div>
                 <div className="apks-chip-wrap">
                   <button
                     type="button"
                     className={`apks-chip ${
-                      signMode === "builtin" ? "is-selected" : ""
+                      signMode === "keystore" ? "is-selected" : ""
                     }`}
-                    onClick={() => setSignMode("builtin")}
+                    onClick={() => setSignMode("keystore")}
                   >
-                    {signMode === "builtin" && <Check size={13} />}
-                    <span>Встроенный ключ (1 клик)</span>
+                    {signMode === "keystore" && <Check size={13} />}
+                    <span>Сохранённый ключ (Keystore)</span>
                   </button>
                   <button
                     type="button"
@@ -626,19 +685,56 @@ export function ApkSignCloneTab({
                     onClick={() => setSignMode("custom")}
                   >
                     {signMode === "custom" && <Check size={13} />}
-                    <span>Свой PEM-ключ</span>
+                    <span>Вставить PEM вручную</span>
                   </button>
                 </div>
               </div>
 
-              {signMode === "builtin" ? (
-                <div className="apks-info-note">
-                  <ShieldCheck size={17} />
-                  <span>
-                    Используется встроенный тестовый ключ RS Manager (RSA +
-                    SHA-256). Подходит для быстрой установки модифицированных APK
-                    без настройки keystore.
-                  </span>
+              {signMode === "keystore" ? (
+                <div className="apks-field">
+                  <label className="apks-label" htmlFor="apks-keystore-select">
+                    Выбранный ключ хранилища
+                  </label>
+                  <div className="apks-input-action-row">
+                    <select
+                      id="apks-keystore-select"
+                      className="apks-select"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={selectedKeyId}
+                      disabled={loadingKeys}
+                      onChange={(e) => setSelectedKeyId(e.target.value)}
+                    >
+                      {signingKeys.length === 0 ? (
+                        <option value="builtin-rs-manager">
+                          Встроенный ключ RS Manager (RSA-2048)
+                        </option>
+                      ) : (
+                        signingKeys.map((k) => (
+                          <option key={k.id} value={k.id}>
+                            {k.name}
+                            {k.is_builtin ? " (Встроенный)" : ""} —{" "}
+                            {k.sha256_fingerprint.slice(0, 14)}…
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      className="apks-btn-outlined apks-btn-xs"
+                      disabled={loadingKeys}
+                      onClick={() => void loadSigningKeys()}
+                      title="Обновить список ключей"
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                  </div>
+                  <div className="apks-info-note">
+                    <ShieldCheck size={17} />
+                    <span>
+                      Подпись выполняется по схемам v1 + v2 (APK Sig Block 42) с
+                      4-байтовым Zipalign выбранным ключом.
+                    </span>
+                  </div>
                 </div>
               ) : (
                 <div className="apks-two-col">

@@ -1,12 +1,13 @@
 import { useEffect, useMemo } from "react";
 import {
-  BadgeCheck,
   Bug,
   Check,
   Monitor,
   Moon,
   Palette,
+  Shield,
   ShieldAlert,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -16,23 +17,43 @@ import {
 } from "../theme/md3DynamicTheme";
 import type { ThemeMode, ThemeSeed } from "../types";
 
+export type SettingsPrivilegeMode = "normal" | "root" | "shizuku";
+
+export interface SettingsShizukuStatus {
+  available: boolean;
+  binder_alive: boolean;
+  permission_granted: boolean;
+}
+
 export interface SettingsModalProps {
   open: boolean;
   themeMode: ThemeMode;
   themeSeed: ThemeSeed;
   rootMode: boolean;
   debugToolsEnabled?: boolean;
+  systemMaterialYouAvailable?: boolean;
+  systemSeedHex?: string | null;
+  privilegeMode?: SettingsPrivilegeMode;
+  shizukuStatus?: SettingsShizukuStatus;
   onClose: () => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangeThemeSeed: (seed: ThemeSeed) => void;
   onToggleRootMode: (enabled: boolean) => void;
   onToggleDebugTools?: (enabled: boolean) => void;
+  onSelectPrivilegeMode?: (mode: SettingsPrivilegeMode) => void;
+  onRequestShizuku?: () => void;
 }
 
 const THEME_MODES: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Тёмная" },
   { id: "light", label: "Светлая" },
   { id: "system", label: "Системная" },
+];
+
+const PRIVILEGE_MODES: { id: SettingsPrivilegeMode; label: string }[] = [
+  { id: "normal", label: "Обычный" },
+  { id: "shizuku", label: "Shizuku" },
+  { id: "root", label: "Root" },
 ];
 
 function ThemeModeSmallIcon({ mode }: { mode: ThemeMode }) {
@@ -59,11 +80,17 @@ export function SettingsModal({
   themeSeed,
   rootMode,
   debugToolsEnabled = false,
+  systemMaterialYouAvailable = false,
+  systemSeedHex = null,
+  privilegeMode,
+  shizukuStatus,
   onClose,
   onChangeThemeMode,
   onChangeThemeSeed,
   onToggleRootMode,
   onToggleDebugTools,
+  onSelectPrivilegeMode,
+  onRequestShizuku,
 }: SettingsModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -80,18 +107,61 @@ export function SettingsModal({
 
   const seedSwatches = useMemo(
     () =>
-      MD3_SEED_LIST.map((seed) => {
-        const tokens = computeMd3Tokens(effectiveTheme, seed.id);
-        return {
-          ...seed,
-          primary: tokens["--md-sys-color-primary"],
-          tertiary: tokens["--md-sys-color-tertiary"],
-        };
-      }),
+      MD3_SEED_LIST.filter((seed) => (seed.id as string) !== "system").map(
+        (seed) => {
+          const tokens = computeMd3Tokens(effectiveTheme, seed.id);
+          return {
+            ...seed,
+            primary: tokens["--md-sys-color-primary"],
+            tertiary: tokens["--md-sys-color-tertiary"],
+          };
+        },
+      ),
     [effectiveTheme],
   );
 
+  const systemSwatchTokens = useMemo(() => {
+    const tokens = computeMd3Tokens(effectiveTheme, systemSeedHex || "ocean");
+    return {
+      primary: tokens["--md-sys-color-primary"],
+      tertiary: tokens["--md-sys-color-tertiary"],
+    };
+  }, [effectiveTheme, systemSeedHex]);
+
   if (!open) return null;
+
+  const isSystemSeedActive = (themeSeed as string) === "system";
+  const effectivePrivilege: SettingsPrivilegeMode =
+    privilegeMode ?? (rootMode ? "root" : "normal");
+
+  const handleSelectPrivilege = (mode: SettingsPrivilegeMode) => {
+    if (onSelectPrivilegeMode) {
+      onSelectPrivilegeMode(mode);
+      return;
+    }
+    onToggleRootMode(mode === "root");
+  };
+
+  const handleToggleRoot = (enabled: boolean) => {
+    if (onSelectPrivilegeMode) {
+      onSelectPrivilegeMode(enabled ? "root" : "normal");
+    }
+    onToggleRootMode(enabled);
+  };
+
+  const handleToggleSystemColors = () => {
+    if (isSystemSeedActive) {
+      onChangeThemeSeed("ocean" as ThemeSeed);
+    } else {
+      onChangeThemeSeed("system" as ThemeSeed);
+    }
+  };
+
+  const shizukuState = shizukuStatus?.permission_granted
+    ? { tone: "ok" as const, label: "Shizuku: разрешение выдано" }
+    : shizukuStatus?.binder_alive
+      ? { tone: "warn" as const, label: "Shizuku: служба активна, нет доступа" }
+      : { tone: "muted" as const, label: "Shizuku: служба не обнаружена" };
 
   return (
     <div
@@ -117,7 +187,7 @@ export function SettingsModal({
                 Настройки
               </h2>
               <p className="md3-dialog__subtitle">
-                Material You и системные параметры
+                Material You, доступ и параметры
               </p>
             </div>
           </div>
@@ -165,11 +235,60 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* Material You HCT Seed Swatches */}
+          {/* Material You: System Dynamic Colors + Manual HCT Swatches */}
           <section className="md3-settings-section">
             <span className="md3-settings-label">
               Цветовая палитра Material You (HCT)
             </span>
+
+            <div
+              className={`md3-system-theme-card ${isSystemSeedActive ? "is-active" : ""}`}
+            >
+              <div className="md3-settings-switch-lead">
+                <span
+                  className="md3-system-theme-swatch"
+                  style={{
+                    background: `linear-gradient(135deg, ${systemSwatchTokens.primary} 0%, ${systemSwatchTokens.primary} 52%, ${systemSwatchTokens.tertiary} 52%, ${systemSwatchTokens.tertiary} 100%)`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {isSystemSeedActive ? (
+                    <span className="md3-seed-check">
+                      <Check size={11} strokeWidth={2.8} />
+                    </span>
+                  ) : (
+                    <Sparkles size={14} strokeWidth={2.1} color="#ffffff" />
+                  )}
+                </span>
+                <div>
+                  <div className="md3-settings-label">
+                    Системные цвета (Material You)
+                    {systemSeedHex && (
+                      <span className="md3-system-theme-hex">
+                        {systemSeedHex.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <p className="md3-settings-hint">
+                    {systemMaterialYouAvailable || systemSeedHex
+                      ? "Динамическая палитра на основе акцента обоев Android 12+"
+                      : "Доступно на Android 12+; на ПК и старых версиях используется палитра по умолчанию"}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isSystemSeedActive}
+                aria-label="Системные цвета (Material You)"
+                className={`md3-switch ${isSystemSeedActive ? "is-checked" : ""}`}
+                onClick={handleToggleSystemColors}
+              >
+                <span className="md3-switch__thumb" />
+              </button>
+            </div>
+
             <div
               className="md3-seed-grid"
               role="radiogroup"
@@ -206,39 +325,112 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* System & Developer Toggles */}
+          {/* Privileged Access (Shizuku / Root) */}
           <section className="md3-settings-section">
-            <span className="md3-settings-label">Система и отладка</span>
+            <span className="md3-settings-label">
+              Привилегированный доступ (Shizuku / Root)
+            </span>
 
-            <div className="md3-settings-switch-card">
+            <div className="md3-priv-card">
               <div className="md3-settings-switch-lead">
                 <span
-                  className="md3-settings-switch-icon md3-settings-switch-icon--danger"
+                  className={`md3-settings-switch-icon ${
+                    effectivePrivilege === "root"
+                      ? "md3-settings-switch-icon--danger"
+                      : effectivePrivilege === "shizuku"
+                        ? "md3-settings-switch-icon--tertiary"
+                        : ""
+                  }`}
                   aria-hidden="true"
                 >
-                  <ShieldAlert size={17} strokeWidth={2} />
+                  {effectivePrivilege === "root" ? (
+                    <ShieldAlert size={17} strokeWidth={2} />
+                  ) : (
+                    <Shield size={17} strokeWidth={2} />
+                  )}
                 </span>
+                <div>
+                  <div className="md3-settings-label">
+                    Режим выполнения системных операций
+                  </div>
+                  <p className="md3-settings-hint">
+                    Используется для терминала, установки APK и доступа к
+                    системным каталогам
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="md3-segmented"
+                role="radiogroup"
+                aria-label="Режим привилегированного доступа"
+              >
+                {PRIVILEGE_MODES.map((item) => {
+                  const selected = effectivePrivilege === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`md3-segmented-btn ${selected ? "is-selected" : ""}`}
+                      onClick={() => handleSelectPrivilege(item.id)}
+                    >
+                      {selected && (
+                        <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                      )}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="md3-priv-card__shizuku">
+                <span
+                  className={`md3-status-pill md3-status-pill--${shizukuState.tone}`}
+                >
+                  <span className="md3-status-pill__dot" aria-hidden="true" />
+                  <span>{shizukuState.label}</span>
+                </span>
+
+                <button
+                  type="button"
+                  className="md3-btn-tonal md3-priv-card__action"
+                  disabled={!onRequestShizuku || Boolean(shizukuStatus?.permission_granted)}
+                  onClick={() => onRequestShizuku?.()}
+                >
+                  Запросить разрешение Shizuku
+                </button>
+              </div>
+
+              <div className="md3-priv-card__root-row">
                 <div>
                   <div className="md3-settings-label">
                     Режим суперпользователя (Root / su)
                   </div>
                   <p className="md3-settings-hint">
-                    Выполнять операции терминала и системные команды с правами
-                    root при наличии su
+                    Выполнять команды через бинарник su при наличии root-доступа
                   </p>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={rootMode || effectivePrivilege === "root"}
+                  aria-label="Режим суперпользователя Root"
+                  className={`md3-switch ${rootMode || effectivePrivilege === "root" ? "is-checked" : ""}`}
+                  onClick={() =>
+                    handleToggleRoot(!(rootMode || effectivePrivilege === "root"))
+                  }
+                >
+                  <span className="md3-switch__thumb" />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={rootMode}
-                aria-label="Режим суперпользователя Root"
-                className={`md3-switch ${rootMode ? "is-checked" : ""}`}
-                onClick={() => onToggleRootMode(!rootMode)}
-              >
-                <span className="md3-switch__thumb" />
-              </button>
             </div>
+          </section>
+
+          {/* Developer Tools */}
+          <section className="md3-settings-section">
+            <span className="md3-settings-label">Отладка</span>
 
             <div className="md3-settings-switch-card">
               <div className="md3-settings-switch-lead">
@@ -269,21 +461,13 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 100% Free / Open Source Badge */}
-          <div className="md3-foss-badge">
-            <span className="md3-foss-badge__icon" aria-hidden="true">
-              <BadgeCheck size={19} strokeWidth={2} />
-            </span>
-            <div>
-              <p className="md3-foss-badge__title">
-                100% бесплатно / Open Source (все VIP-инструменты открыты)
-              </p>
-              <p className="md3-foss-badge__desc">
-                APK Studio, AXML/ARSC-редактор, DEX/Smali, HEX-редактор, SQLite,
-                Diff, сетевые диски и Wi-Fi обмен доступны без ограничений.
-              </p>
-            </div>
-          </div>
+          {/* Technical About Footer */}
+          <footer className="md3-about-footer" aria-label="О приложении">
+            <p className="md3-about-footer__title">О приложении</p>
+            <p className="md3-about-footer__meta">
+              RS Manager v0.2.0 · Rust / Tauri v2 / Material Design 3
+            </p>
+          </footer>
         </div>
 
         <div className="md3-dialog__actions">

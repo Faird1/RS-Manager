@@ -1,11 +1,12 @@
 pub mod axml_arsc;
 pub mod dex;
+pub mod keystore;
 pub mod sign;
 
 use crate::error::CoreError;
 use crate::models::{
     ApkEditMetaRequest, ApkInfo, ApkSignResult, ArscStringEntry, ArscUpdateItem, DexClassSummary,
-    DexStringHit, FileEntry, InstalledAppEntry, OpStats,
+    DexStringHit, FileEntry, InstalledAppEntry, OpStats, SigningKeyInfo,
 };
 
 pub fn inspect_apk(apk_path: &str) -> Result<ApkInfo, CoreError> {
@@ -114,4 +115,36 @@ pub fn merge_split_apk(
 
 pub fn list_installed_apks() -> Result<Vec<InstalledAppEntry>, CoreError> {
     sign::list_installed_apks()
+}
+
+pub fn list_signing_keys() -> Result<Vec<SigningKeyInfo>, CoreError> {
+    keystore::list_signing_keys()
+}
+
+pub fn generate_signing_key(
+    name: &str,
+    common_name: &str,
+    organization: &str,
+) -> Result<SigningKeyInfo, CoreError> {
+    keystore::generate_signing_key(name, common_name, organization)
+}
+
+pub fn import_signing_key(
+    name: &str,
+    key_pem: &str,
+    cert_pem: &str,
+) -> Result<SigningKeyInfo, CoreError> {
+    keystore::import_signing_key(name, key_pem, cert_pem)
+}
+
+pub fn delete_signing_key(id: &str) -> Result<(), CoreError> {
+    keystore::delete_signing_key(id)
+}
+
+pub fn sign_apk_with_key_id(
+    apk_path: &str,
+    output_path: Option<&str>,
+    key_id: &str,
+) -> Result<ApkSignResult, CoreError> {
+    keystore::sign_apk_with_key_id(apk_path, output_path, key_id)
 }

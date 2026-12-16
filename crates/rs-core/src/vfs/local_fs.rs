@@ -71,6 +71,14 @@ pub fn default_bookmarks() -> Vec<BookmarkPath> {
 
     push_if_new("/", PathBuf::from("/"));
 
+    if let Ok(user_bookmarks) = crate::vfs::storage::list_user_bookmarks() {
+        for bm in user_bookmarks {
+            if seen.insert(bm.path.clone()) {
+                bookmarks.push(bm);
+            }
+        }
+    }
+
     bookmarks
 }
 

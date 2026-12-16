@@ -12,8 +12,9 @@ use rs_core::{
     ArscUpdateItem, BatchRenamePreviewItem, BatchRenameRule, BookmarkPath, CoreError,
     DexClassSummary, DexStringHit, DirDiffItem, DirListing, EncodedTextDocument, EntryProperties,
     FileEntry, HexBytePatch, HexChunk, InstalledAppEntry, MediaPreview, NetConnectionConfig,
-    OpStats, SearchHit, SearchQuery, ShellCommandResult, SortBy, SqliteDbOverview, SqliteTablePage,
-    TextDiffResult, TextDocument, WifiShareStatus,
+    OpStats, SearchHit, SearchQuery, ShellCommandResult, SigningKeyInfo, SortBy, SqliteDbOverview,
+    SqliteTablePage, StorageAnalysis, TextDiffResult, TextDocument, TextTransformResult,
+    WifiShareStatus,
 };
 use serde::Deserialize;
 use tower_http::cors::CorsLayer;
@@ -416,6 +417,66 @@ struct RunShellCommandRequest {
     cwd: Option<String>,
     #[serde(default)]
     use_root: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnalyzeStorageRequest {
+    path: String,
+    #[serde(default)]
+    top_n: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CleanEmptyDirsRequest {
+    path: String,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddUserBookmarkRequest {
+    label: String,
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPrivilegeModeRequest {
+    mode: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GenerateSigningKeyRequest {
+    name: String,
+    #[serde(default)]
+    common_name: String,
+    #[serde(default)]
+    organization: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportSigningKeyRequest {
+    name: String,
+    key_pem: String,
+    cert_pem: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteSigningKeyRequest {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignApkWithKeyIdRequest {
+    apk_path: String,
+    #[serde(default)]
+    output_path: Option<String>,
+    key_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TransformTextRequest {
+    input: String,
+    operation: String,
 }
 
 // --- Handlers: VFS & Archive ---
@@ -903,6 +964,105 @@ async fn handle_run_shell_command(
     Ok(Json(res))
 }
 
+// --- Handlers: Storage Analyzer, Bookmarks, Privilege Mode, Multi-Keystore & Dev Toolbox ---
+
+async fn handle_analyze_storage(
+    AppJson(req): AppJson<AnalyzeStorageRequest>,
+) -> Result<Json<StorageAnalysis>, AppError> {
+    let analysis = run_blocking(move || rs_core::analyze_storage(&req.path, req.top_n)).await?;
+    Ok(Json(analysis))
+}
+
+async fn handle_clean_empty_dirs(
+    AppJson(req): AppJson<CleanEmptyDirsRequest>,
+) -> Result<Json<Vec<String>>, AppError> {
+    let removed = run_blocking(move || rs_core::clean_empty_dirs(&req.path, req.dry_run)).await?;
+    Ok(Json(removed))
+}
+
+async fn handle_list_user_bookmarks(body: Bytes) -> Result<Json<Vec<BookmarkPath>>, AppError> {
+    validate_optional_empty_body(&body)?;
+    let bookmarks = run_blocking(rs_core::list_user_bookmarks).await?;
+    Ok(Json(bookmarks))
+}
+
+async fn handle_add_user_bookmark(
+    AppJson(req): AppJson<AddUserBookmarkRequest>,
+) -> Result<Json<Vec<BookmarkPath>>, AppError> {
+    let bookmarks =
+        run_blocking(move || rs_core::add_user_bookmark(&req.label, &req.path)).await?;
+    Ok(Json(bookmarks))
+}
+
+async fn handle_remove_user_bookmark(
+    AppJson(req): AppJson<PathOnlyRequest>,
+) -> Result<Json<Vec<BookmarkPath>>, AppError> {
+    let bookmarks = run_blocking(move || rs_core::remove_user_bookmark(&req.path)).await?;
+    Ok(Json(bookmarks))
+}
+
+async fn handle_set_privilege_mode(
+    AppJson(req): AppJson<SetPrivilegeModeRequest>,
+) -> Result<Json<String>, AppError> {
+    let mode = rs_core::set_privilege_mode(&req.mode)?;
+    Ok(Json(mode))
+}
+
+async fn handle_get_privilege_mode(body: Bytes) -> Result<Json<String>, AppError> {
+    validate_optional_empty_body(&body)?;
+    Ok(Json(rs_core::get_privilege_mode()))
+}
+
+async fn handle_list_signing_keys(body: Bytes) -> Result<Json<Vec<SigningKeyInfo>>, AppError> {
+    validate_optional_empty_body(&body)?;
+    let keys = run_blocking(rs_core::list_signing_keys).await?;
+    Ok(Json(keys))
+}
+
+async fn handle_generate_signing_key(
+    AppJson(req): AppJson<GenerateSigningKeyRequest>,
+) -> Result<Json<SigningKeyInfo>, AppError> {
+    let info = run_blocking(move || {
+        rs_core::generate_signing_key(&req.name, &req.common_name, &req.organization)
+    })
+    .await?;
+    Ok(Json(info))
+}
+
+async fn handle_import_signing_key(
+    AppJson(req): AppJson<ImportSigningKeyRequest>,
+) -> Result<Json<SigningKeyInfo>, AppError> {
+    let info = run_blocking(move || {
+        rs_core::import_signing_key(&req.name, &req.key_pem, &req.cert_pem)
+    })
+    .await?;
+    Ok(Json(info))
+}
+
+async fn handle_delete_signing_key(
+    AppJson(req): AppJson<DeleteSigningKeyRequest>,
+) -> Result<Json<()>, AppError> {
+    run_blocking(move || rs_core::delete_signing_key(&req.id)).await?;
+    Ok(Json(()))
+}
+
+async fn handle_sign_apk_with_key_id(
+    AppJson(req): AppJson<SignApkWithKeyIdRequest>,
+) -> Result<Json<ApkSignResult>, AppError> {
+    let res = run_blocking(move || {
+        rs_core::sign_apk_with_key_id(&req.apk_path, req.output_path.as_deref(), &req.key_id)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn handle_transform_text(
+    AppJson(req): AppJson<TransformTextRequest>,
+) -> Result<Json<TextTransformResult>, AppError> {
+    let res = run_blocking(move || rs_core::transform_text(&req.input, &req.operation)).await?;
+    Ok(Json(res))
+}
+
 async fn handle_api_not_found() -> AppError {
     AppError(
         StatusCode::NOT_FOUND,
@@ -966,6 +1126,13 @@ fn build_app(dist_dir: &Path) -> Router {
         .route("/diff_directories", post(handle_diff_directories))
         .route("/set_root_mode", post(handle_set_root_mode))
         .route("/get_root_mode", post(handle_get_root_mode))
+        .route("/analyze_storage", post(handle_analyze_storage))
+        .route("/clean_empty_dirs", post(handle_clean_empty_dirs))
+        .route("/list_user_bookmarks", post(handle_list_user_bookmarks))
+        .route("/add_user_bookmark", post(handle_add_user_bookmark))
+        .route("/remove_user_bookmark", post(handle_remove_user_bookmark))
+        .route("/set_privilege_mode", post(handle_set_privilege_mode))
+        .route("/get_privilege_mode", post(handle_get_privilege_mode))
         // APK Toolkit
         .route("/inspect_apk", post(handle_inspect_apk))
         .route("/decompile_axml", post(handle_decompile_axml))
@@ -980,7 +1147,12 @@ fn build_app(dist_dir: &Path) -> Router {
         .route("/sign_and_align_apk", post(handle_sign_and_align_apk))
         .route("/merge_split_apk", post(handle_merge_split_apk))
         .route("/list_installed_apks", post(handle_list_installed_apks))
-        // Editors, SQLite, Network, Wi-Fi Share, Shell
+        .route("/list_signing_keys", post(handle_list_signing_keys))
+        .route("/generate_signing_key", post(handle_generate_signing_key))
+        .route("/import_signing_key", post(handle_import_signing_key))
+        .route("/delete_signing_key", post(handle_delete_signing_key))
+        .route("/sign_apk_with_key_id", post(handle_sign_apk_with_key_id))
+        // Editors, SQLite, Network, Wi-Fi Share, Shell & Dev Toolbox
         .route("/read_encoded_text", post(handle_read_encoded_text))
         .route("/write_encoded_text", post(handle_write_encoded_text))
         .route("/read_hex_chunk", post(handle_read_hex_chunk))
@@ -1002,6 +1174,7 @@ fn build_app(dist_dir: &Path) -> Router {
         .route("/stop_wifi_share", post(handle_stop_wifi_share))
         .route("/wifi_share_status", post(handle_wifi_share_status))
         .route("/run_shell_command", post(handle_run_shell_command))
+        .route("/transform_text", post(handle_transform_text))
         .fallback(handle_api_not_found);
 
     let index_file = dist_dir.join("index.html");
@@ -1051,8 +1224,16 @@ mod tests {
     use axum::http::{Method, Request};
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
+    use std::sync::OnceLock;
     use tempfile::TempDir;
+    use tokio::sync::Mutex as AsyncMutex;
     use tower::ServiceExt;
+
+    static STATE_TEST_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+    fn state_lock() -> &'static AsyncMutex<()> {
+        STATE_TEST_LOCK.get_or_init(|| AsyncMutex::new(()))
+    }
 
     async fn call_json(app: &Router, uri: &str, payload: Value) -> (StatusCode, Value) {
         let req = Request::builder()
@@ -1070,6 +1251,7 @@ mod tests {
 
     #[tokio::test]
     async fn api_roundtrip_and_error_mapping() {
+        let _guard = state_lock().lock().await;
         let tmp = TempDir::new().unwrap();
         let dist = tmp.path().join("dist");
         std::fs::create_dir_all(&dist).unwrap();
@@ -1348,5 +1530,200 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(shell["exit_code"], 0);
         assert_eq!(shell["stdout"].as_str().unwrap().trim(), "rs-manager-ok");
+    }
+
+    #[tokio::test]
+    async fn s1_mt_features_endpoints_roundtrip() {
+        let _guard = state_lock().lock().await;
+        let tmp = TempDir::new().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let prev_data_dir = std::env::var("RS_MANAGER_DATA_DIR").ok();
+        std::env::set_var("RS_MANAGER_DATA_DIR", &data_dir);
+
+        let dist = tmp.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "<html></html>").unwrap();
+
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(work.join("empty_outer/empty_inner")).unwrap();
+        std::fs::write(work.join("big.dat"), vec![1u8; 512]).unwrap();
+
+        let app = build_app(&dist);
+
+        // 1. analyze_storage
+        let (status, storage) = call_json(
+            &app,
+            "/api/analyze_storage",
+            json!({ "path": work.to_string_lossy(), "top_n": 5 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(storage["total_size"], 512);
+        assert_eq!(storage["empty_dirs"].as_array().unwrap().len(), 2);
+
+        // 2. clean_empty_dirs (dry_run + real)
+        let (status, dry_clean) = call_json(
+            &app,
+            "/api/clean_empty_dirs",
+            json!({ "path": work.to_string_lossy(), "dry_run": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(dry_clean.as_array().unwrap().len(), 2);
+        assert!(work.join("empty_outer/empty_inner").is_dir());
+
+        let (status, real_clean) = call_json(
+            &app,
+            "/api/clean_empty_dirs",
+            json!({ "path": work.to_string_lossy(), "dry_run": false }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(real_clean, dry_clean);
+        assert!(!work.join("empty_outer").exists());
+
+        // 3. list_user_bookmarks / add_user_bookmark / remove_user_bookmark
+        let (status, bm0) = call_json(&app, "/api/list_user_bookmarks", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bm0.as_array().unwrap().len(), 0);
+
+        let (status, bm1) = call_json(
+            &app,
+            "/api/add_user_bookmark",
+            json!({ "label": "Work", "path": work.to_string_lossy() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bm1.as_array().unwrap().len(), 1);
+        assert_eq!(bm1[0]["label"], "Work");
+
+        let (status, bm2) = call_json(
+            &app,
+            "/api/remove_user_bookmark",
+            json!({ "path": work.to_string_lossy() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bm2.as_array().unwrap().len(), 0);
+
+        // 4. set_privilege_mode / get_privilege_mode synced with root mode
+        let (status, mode) =
+            call_json(&app, "/api/set_privilege_mode", json!({ "mode": "root" })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mode, "root");
+        let (status, root_flag) = call_json(&app, "/api/get_root_mode", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(root_flag, true);
+
+        let (status, mode2) = call_json(
+            &app,
+            "/api/set_privilege_mode",
+            json!({ "mode": "shizuku" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mode2, "shizuku");
+        let (status, cur_mode) = call_json(&app, "/api/get_privilege_mode", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cur_mode, "shizuku");
+
+        let (status, bad_mode) = call_json(
+            &app,
+            "/api/set_privilege_mode",
+            json!({ "mode": "invalid" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(bad_mode["code"], "invalid_input");
+        let _ = call_json(&app, "/api/set_privilege_mode", json!({ "mode": "normal" })).await;
+
+        // 5. Multi-Keystore: list / generate / import / sign_apk_with_key_id / delete
+        let (status, keys) = call_json(&app, "/api/list_signing_keys", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(keys.as_array().unwrap().len(), 1);
+        assert_eq!(keys[0]["id"], "builtin-rs-manager");
+
+        let (status, gen_key) = call_json(
+            &app,
+            "/api/generate_signing_key",
+            json!({ "name": "Preview Key", "common_name": "Preview", "organization": "RS" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let gen_id = gen_key["id"].as_str().unwrap().to_string();
+
+        let key_dir = data_dir.join("keystores").join(&gen_id);
+        let key_pem = std::fs::read_to_string(key_dir.join("key.pem")).unwrap();
+        let cert_pem = std::fs::read_to_string(key_dir.join("cert.pem")).unwrap();
+
+        let (status, imp_key) = call_json(
+            &app,
+            "/api/import_signing_key",
+            json!({ "name": "Imported", "key_pem": key_pem, "cert_pem": cert_pem }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let imp_id = imp_key["id"].as_str().unwrap().to_string();
+        assert_eq!(imp_key["sha256_fingerprint"], gen_key["sha256_fingerprint"]);
+
+        // Sign a minimal APK zip using create_archive first, then sign_apk_with_key_id
+        let sample_file = work.join("AndroidManifest.xml");
+        std::fs::write(&sample_file, b"<manifest/>").unwrap();
+        let apk_path = work.join("test.apk");
+        let (status, _) = call_json(
+            &app,
+            "/api/create_archive",
+            json!({
+                "sources": [sample_file.to_string_lossy()],
+                "archive_path": apk_path.to_string_lossy(),
+                "format": "apk"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let signed_apk = work.join("test_signed.apk");
+        let (status, sign_res) = call_json(
+            &app,
+            "/api/sign_apk_with_key_id",
+            json!({
+                "apk_path": apk_path.to_string_lossy(),
+                "output_path": signed_apk.to_string_lossy(),
+                "key_id": gen_id
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sign_res["v1_signed"], true);
+        assert_eq!(sign_res["v2_signed"], true);
+        assert_eq!(sign_res["cert_sha256"], gen_key["sha256_fingerprint"]);
+
+        let (status, _) =
+            call_json(&app, "/api/delete_signing_key", json!({ "id": gen_id })).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) =
+            call_json(&app, "/api/delete_signing_key", json!({ "id": imp_id })).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 6. transform_text
+        let (status, tf) = call_json(
+            &app,
+            "/api/transform_text",
+            json!({ "input": "hello", "operation": "sha256" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            tf["output"],
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(tf["byte_length"], 64);
+
+        // Restore env var
+        match prev_data_dir {
+            Some(v) => std::env::set_var("RS_MANAGER_DATA_DIR", v),
+            None => std::env::remove_var("RS_MANAGER_DATA_DIR"),
+        }
     }
 }

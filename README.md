@@ -1,173 +1,187 @@
-# RS Manager — бесплатный FOSS-аналог MT Manager на Pure Rust + Material Design 3
+[English](README.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
 
-**RS Manager** — полностью бесплатный проект с открытым исходным кодом (**100% FOSS**, без рекламы, подписок и закрытых VIP-функций): быстрый двухпанельный файловый менеджер, виртуальная файловая система архивов, студия реверс-инжиниринга APK и набор встроенных редакторов/просмотрщиков для Android и браузера.
+# RS Manager
 
-Написан на **100% Pure Rust** (ядро `rs-core`, HTTP-превью `rs-preview`, оболочка Tauri v2 `rs-tauri`) и **React + TypeScript + Vite** в дизайн-системе **Material Design 3 (Material You)**.
+RS Manager is an open-source, dual-pane file manager and Android APK inspection and modification utility built on a pure-Rust core (`rs-core`) and Tauri v2, with a Material Design 3 interface.
 
----
-
-## Возможности
-
-### Двухпанельный файловый менеджер и VFS
-- **Две независимые панели с вкладками и закладками** — быстрый перенос, копирование, синхронизация и навигация.
-- **Виртуальная ФС архивов (`ZIP`, `APK`, `TAR`, `TAR.GZ`, `7z`)** — открывайте архивы как обычные каталоги, просматривайте, извлекайте и редактируйте файлы внутри без ручной распаковки.
-- **Пакетные операции и инструменты ФС**:
-  - пакетное переименование с предпросмотром (поиск/замена, регулярные выражения, нумерация, смена регистра);
-  - свойства файлов и расчёт контрольных сумм (`CRC32`, `MD5`, `SHA-1`, `SHA-256`);
-  - изменение прав доступа (`chmod`, в том числе рекурсивно) и создание символических ссылок;
-  - рекурсивный поиск по имени и содержимому, текстовый `diff` файлов и сравнение каталогов.
-
-### APK Studio (реверс-инжиниринг и моддинг APK)
-- **Инспектор APK** — пакет, версия, SDK, разрешения, активности, сертификаты и структура архива.
-- **AXML (бинарный XML)** — декомпиляция и редактирование `AndroidManifest.xml` и XML-ресурсов прямо внутри APK.
-- **ARSC (`resources.arsc`)** — просмотр, фильтрация по локалям и пакетное редактирование строковых ресурсов с автоподписью.
-- **DEX / Smali (`classes*.dex`)** — список классов, дизассемблирование методов в Smali, поиск и замена строковых констант (с поддержкой regex).
-- **Подпись APK v1 + v2 и Zipalign** — выравнивание на 4 байта и криптографическая подпись (встроенный ключ или собственные PEM-ключ и сертификат).
-- **Склейка Split APK** (`.apks` / `.xapk` → единый подписанный `.apk`) и **извлечение установленных приложений** с устройства (`list_installed_apks`).
-
-### Редакторы и просмотрщики
-- **Редактор кода и текста** — подсветка синтаксиса, автоопределение и переключение кодировок (`UTF-8`, `Windows-1251`, `KOI8-R`, `UTF-16`), управление переводами строк (`LF` / `CRLF`).
-- **HEX-редактор** — постраничный просмотр больших бинарных файлов, поиск по hex-последовательностям и ASCII, точечное патчинг-редактирование байтов.
-- **Просмотрщик SQLite** — чистый Rust B-tree инспектор таблиц, схем и записей без нативных C-библиотек `libsqlite3`.
-- **Просмотр медиа и шрифтов** — встроенный просмотр изображений, аудио, видео и предпросмотр файлов шрифтов (`.ttf`, `.otf`, `.woff`, `.woff2`).
-
-### Сеть, Wi-Fi Share, Root и терминал
-- **Сетевые клиенты `WebDAV` и `FTP`** — сохранение подключений, просмотр удалённых каталогов, скачивание и загрузка файлов напрямую между панелями.
-- **Wi-Fi Share** — встроенный локальный HTTP-сервер: делитесь файлами с ПК или другого телефона по локальной сети прямо через браузер.
-- **Root-режим и встроенный терминал** — переключение root-доступа (`su`) и выполнение shell-команд с отображением stdout/stderr и кода возврата.
-- **Material Design 3 (Material You)** — 5 цветовых схем в тёмной и светлой теме, адаптивный интерфейс под смартфоны, планшеты и десктоп.
+- **Repository:** [Faird1/RS-Manager](https://github.com/Faird1/RS-Manager)
+- **Android Package ID:** `dev.rsmanager.app`
+- **Target Platforms:** Android (`arm64-v8a`), Linux / desktop WebView (Tauri v2), and local web preview (`rs-preview`)
 
 ---
 
-## Архитектура проекта
+## Overview
+
+RS Manager combines side-by-side dual-pane filesystem navigation, archive virtual filesystem access, binary APK engineering tools, and built-in file viewers in a single cross-platform codebase:
+
+- **Pure-Rust Core (`rs-core`)**: All filesystem, archive, cryptographic signing, DEX/AXML/ARSC, SQLite, and network protocol code is implemented in pure Rust with zero native C `*-sys` library dependencies, enabling straightforward cross-compilation to `aarch64-linux-android` via the Android NDK.
+- **Material Design 3 Interface (`ui`)**: Built with React, TypeScript, Vite, and `@material/material-color-utilities`. Uses offline-bundled **Google Sans Flex** (Latin), **Google Sans** (Cyrillic), and **JetBrains Mono** (monospace/code), with **Android 12+ Material You** system dynamic colors and harmonized tonal surfaces.
+- **Android Native Bridge & Privileged Access**: Supports standard external storage access (`MANAGE_EXTERNAL_STORAGE`), non-root elevated operations via **Shizuku** (API `13.1.5`), and optional **Root (`su`)** shell execution.
+
+---
+
+## Feature Matrix
+
+### Dual-Pane File Management & Virtual Filesystem
+
+| Capability | Details |
+| :--- | :--- |
+| **Dual-Pane Workspace** | 50/50 split panes with an interactive resizable divider, independent navigation history, sorting, hidden-file toggles, and inline filtering. |
+| **Unified VFS Routing** | Transparent path routing across local storage, virtual archive trees (`<archive>!/<entry>`), and remote network shares (`net://<conn_id>/<path>`). |
+| **Batch Operations** | Multi-select copy, move, delete, archive creation/extraction, and batch rename with live preview (templates, regex replace, sequential numbering, case transforms). |
+| **Metadata & Permissions** | File properties inspector, interactive Unix `chmod` permission matrix (with recursive mode), symlink creation, and checksum calculation (`CRC32`, `MD5`, `SHA-1`, `SHA-256`). |
+| **Search & Comparison** | Recursive search by filename, text content, or binary HEX patterns; unified text diff and directory tree comparison. |
+| **Storage & Bookmarks** | Recursive storage space analyzer (largest files and folder breakdown), bottom-up empty directory cleaner, and persistent custom user bookmarks. |
+
+### Archive Engine
+
+- **Supported Formats**: `.zip`, `.apk`, `.xapk`, `.apks`, `.jar`, `.tar`, `.tar.gz`, `.tar.xz`, `.7z`.
+- **Virtual Browsing & Editing**: Open archives directly in either pane without full extraction; extract selected entries, create new archives, and modify ZIP/APK entries in place.
+- **Android Entry Preservation**: Rebuilds modified ZIP/APK containers while preserving uncompressed `Stored` entries (`resources.arsc`, native `*.so` libraries) required by the Android runtime.
+
+### APK Inspection & Reverse-Engineering
+
+| Module | Capabilities |
+| :--- | :--- |
+| **APK Inspector** | Extracts package metadata, version codes/names, min/target SDK, permissions, activities, archive structure, and X.509 signing certificates (v1 / v2 / v3 / v3.1 detection). |
+| **Binary XML (`AXML`)** | Decompiles binary Android XML (`AndroidManifest.xml`, layout/resource XML) to readable XML and recompiles edited XML back into the APK. |
+| **Resource Table (`resources.arsc`)** | Parses Android resource string pools, filters by locale or query, and patches string entries in place with optional automatic re-signing. |
+| **DEX & Smali (`classes*.dex`)** | Parses DEX headers (`dex\n035\0`–`dex\n041\0`), lists classes, disassembles Dalvik bytecode methods to Smali, and searches/patches the DEX string pool with automatic SHA-1 signature and Adler-32 checksum recalculation. |
+| **Alignment & Signing** | 4-byte and 4096-byte page-aligned `zipalign` (`0xd935` alignment extra field) and pure-Rust APK Signature Scheme `v1` (JAR/PKCS#7) + `v2` (`APK Sig Block 42`, RSA PKCS#1 v1.5 SHA-256) signing. |
+| **Keystore Management** | Built-in test keystore plus persistent multi-keystore management: pure-Rust RSA-2048 X.509 keypair generation, PEM key/certificate import, fingerprint inspection, and per-operation key selection. |
+| **Split APK & Apps** | Merges `.xapk` / `.apks` split bundles into a standalone signed `.apk`; enumerates and extracts installed applications; triggers native Android APK installation via `FileProvider` intent or Shizuku `pm install -r`. |
+
+### Editors, Viewers & Utilities
+
+- **Multi-Encoding Text & Code Editor**: Syntax highlighting, line-ending conversion (`LF` / `CRLF`), undo/redo, search, and encoding detection/conversion (`UTF-8`, `UTF-16LE`, `UTF-16BE`, `Windows-1251`, `KOI8-R`, and additional `encoding_rs` character sets).
+- **Paginated Binary HEX Editor**: Byte-level inspection and in-place patching for large files, HEX and ASCII pattern search, responsive 8-byte (mobile) and 16-byte (wide) row layouts.
+- **Pure-Rust SQLite3 Inspector**: Direct B-tree file reader for inspecting schemas, tables, and paginated rows without `libsqlite3` C dependencies.
+- **Media & Font Previewer**: Built-in viewer for images, audio, video, and font files (`.ttf`, `.otf`, `.woff`, `.woff2`).
+- **Developer Toolbox**: Offline text/encoding/hash utility supporting Base64, HEX, URL encoding/decoding, `MD5`, `SHA-1`, `SHA-256`, `CRC32`, JSON pretty-print/minify, Unicode escape/unescape, and Unix timestamp decoding.
+- **Network, Wi-Fi Transfer & Shell**: Saved WebDAV and FTP connections mounted under `net://`, built-in local Wi-Fi HTTP file transfer server, and an interactive shell command runner with Normal, Shizuku, and Root (`su`) modes.
+
+### Privileged Access
+
+- **Standard Storage**: Android `MANAGE_EXTERNAL_STORAGE` (Android 11+) and legacy storage permissions (Android 10 and earlier) for full access to `/storage/emulated/0`.
+- **Shizuku Integration**: Integrates `dev.rikka.shizuku:api:13.1.5` and `dev.rikka.shizuku:provider:13.1.5` for elevated shell execution and silent package installation without device root.
+- **Root Mode (`su`)**: Optional superuser execution path for rooted devices.
+
+---
+
+## Architecture
 
 ```text
-rs-manager/
-├── Cargo.toml                  # Корневой workspace (rs-core и rs-preview)
+RS-Manager/
+├── Cargo.toml                      # Root Cargo workspace (rs-core, rs-preview; excludes rs-tauri)
 ├── crates/
-│   ├── rs-core/                # 100% Pure Rust ядро (VFS, архивы, APK/AXML/ARSC/DEX, редакторы, сеть)
-│   ├── rs-preview/             # Локальный HTTP-сервер (Axum) для запуска и превью в браузере
-│   └── rs-tauri/               # Оболочка Tauri v2 (dev.rsmanager.app) для Android и десктопа
-├── ui/                         # Веб-интерфейс (React + TypeScript + Vite, Material Design 3) -> ui/dist/
+│   ├── rs-core/                    # Pure-Rust core library (vfs, apk, editors, models, error)
+│   ├── rs-preview/                 # Axum HTTP server exposing POST /api/<cmd> and serving ui/dist
+│   └── rs-tauri/                   # Tauri v2 host (dev.rsmanager.app) for Android and desktop
+├── ui/                             # Material Design 3 frontend (React 19, TypeScript, Vite)
 ├── scripts/
-│   └── init-android.sh         # Инициализация Android-проекта, прав AndroidManifest и MainActivity
+│   ├── init-android.sh             # Idempotent Tauri Android init, manifest/Gradle/MainActivity patcher
+│   └── visual_audit.py             # Playwright mobile/desktop visual and layout assertion suite
+├── docs/                           # Detailed technical documentation
 └── .github/workflows/
-    └── android-apk.yml         # CI-сборка .apk и публикация в GitHub Releases (latest-apk)
+    └── android-apk.yml             # CI workflow building, signing, and publishing arm64-v8a APK
 ```
 
-### За что отвечает каждый модуль
+- `crates/rs-tauri` is excluded from the root Cargo workspace (`exclude = ["crates/rs-tauri"]`) so `cargo test --workspace` and `rs-preview` build on headless systems without desktop WebKit/GTK development headers.
+- The frontend (`ui/src/api.ts`) automatically routes commands to Tauri `invoke(...)` when running inside the native WebView and to `POST /api/<command>` when running against `rs-preview`.
 
-1. **`crates/rs-core`** (`rs_core`):
-   - `vfs/`: локальная ФС, виртуальная навигация по архивам (`ZIP`, `APK`, `TAR`, `TAR.GZ`, `7z`), пакетное переименование, свойства/хеши, права доступа, симлинки, поиск и diff.
-   - `apk/`: инспекция APK, декодер/кодер бинарного XML (`AXML`), редактор `resources.arsc`, парсер/дизассемблер `DEX`/`Smali`, `zipalign`, подпись v1+v2, слияние Split APK и список установленных приложений.
-   - `editors/`: текстовый редактор с кодировками, HEX-редактор, медиа-превью, pure-Rust парсер `SQLite`, клиенты `FTP`/`WebDAV`, локальный `Wi-Fi Share` и shell/root-раннер.
-   - Все зависимости написаны на чистом Rust (без `*-sys` C-библиотек) для беспроблемной кросс-компиляции под Android NDK (`aarch64-linux-android`).
-
-2. **`crates/rs-preview`** (HTTP-сервер на `axum`):
-   - Публикует все 53+ команды `rs-core` через `POST /api/<команда>` и раздаёт собранный фронтенд из `ui/dist/`.
-   - Позволяет тестировать и использовать RS Manager в обычном браузере без эмулятора Android.
-
-3. **`crates/rs-tauri`** (**Tauri v2**, `dev.rsmanager.app`):
-   - Подключает `ui/dist/` к нативному WebView, задаёт `RS_MANAGER_DATA_DIR` при старте и пробрасывает все команды `rs-core` через `#[tauri::command(rename_all = "snake_case")]`.
-   - Исключён из корневого `Cargo.toml` (`exclude = ["crates/rs-tauri"]`), чтобы `cargo test --workspace` и `rs-preview` собирались на любых серверах без системных пакетов `webkit2gtk-4.1` / `gtk+-3.0`.
-
-4. **`ui/`** (`rs-manager-ui`):
-   - Интерфейс на React + TypeScript + Vite в стиле Material Design 3.
-   - Автоматически определяет окружение: внутри Android/Tauri вызывает `invoke(...)`, а в браузере обращается к `/api/...`.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module details, VFS routing rules, pure-Rust build invariants, and the Android WebView bridge.
 
 ---
 
-## Локальная разработка, тесты и превью в браузере
+## Building & Development
 
-### Требования
-- **Rust** ([rustup](https://rustup.rs/)): `rustc`, `cargo`, `clippy`, `rustfmt`
-- **Node.js 20+** и `npm`
+### Prerequisites
 
-### 1. Сборка веб-интерфейса (`ui/`)
+- **Rust** (`stable` toolchain via [rustup](https://rustup.rs/), with `clippy` and `rustfmt`)
+- **Node.js 22+** and `npm`
+- **Python 3** with `playwright` (optional, for automated visual layout audits)
 
-```bash
-cd ui
-npm install
-npm run build
-cd ..
-```
-
-### 2. Проверка тестами и линтером
-
-Из корня репозитория:
+### Frontend Build & Rust Verification
 
 ```bash
+# Build frontend assets into ui/dist/
+cd ui && npm ci && npm run build && cd ..
+
+# Run unit and integration tests across rs-core and rs-preview
 cargo test --workspace
+
+# Run strict lint checks
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-### 3. Запуск превью в браузере
+### Local Web Preview
 
 ```bash
 cargo run -p rs-preview
 ```
 
-Сервер запустится на `http://0.0.0.0:3000` (откройте `http://localhost:3000`).
+By default, `rs-preview` binds to `0.0.0.0:3000` and serves `ui/dist/`. Override with `PORT=8080` or `RS_MANAGER_UI_DIST=/path/to/dist`.
 
-Переменные окружения:
-- `PORT=8080` — изменить порт сервера;
-- `RS_MANAGER_UI_DIST=/путь/к/dist` — указать нестандартный путь к собранному UI.
+### Visual Layout Audit (Playwright)
+
+With `rs-preview` running on `http://localhost:3000`:
+
+```bash
+python3 scripts/visual_audit.py \
+  --url http://localhost:3000 \
+  --out-dir /tmp/rs-visual-audit \
+  --strict
+```
+
+The auditor captures 2x DPR screenshots across mobile portrait (`390x844`, `412x915` dark/light), navigation drawer, context bottom sheet, contextual selection bar, landscape (`844x390`), and desktop (`1280x800`), asserting zero console/page errors, zero horizontal overflow, 50/50 split geometry, and zero bottom-bar overlaps.
+
+### Building a Signed Release Android APK
+
+Requires **Java 21**, **Android SDK** (platforms `android-35` / `android-36`, `build-tools;35.0.0`), **Android NDK 27+**, the `aarch64-linux-android` Rust target, and **Tauri CLI v2** (`@tauri-apps/cli@^2`):
+
+```bash
+rustup target add aarch64-linux-android
+npm install -g @tauri-apps/cli@^2
+
+# 1. Build frontend
+cd ui && npm ci && npm run build && cd ..
+
+# 2. Initialize Android project and apply manifest, Gradle, FileProvider, Shizuku, and MainActivity patches
+./scripts/init-android.sh
+
+# 3. Build Release APK for arm64-v8a
+cd crates/rs-tauri
+tauri android build --apk --target aarch64
+```
+
+Then run `zipalign -f -p 4` and `apksigner sign --v1-signing-enabled true --v2-signing-enabled true` on the generated release APK.
+
+**Prebuilt CI Releases:** Pushes to `main` and manual runs of [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) automatically build, align, sign, verify, and publish `rs-manager-v0.1.0-arm64.apk` to the rolling [`latest-apk`](https://github.com/Faird1/RS-Manager/releases/tag/latest-apk) GitHub Release.
+
+See [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) for complete SDK/NDK configuration, signing secret setup, and troubleshooting.
 
 ---
 
-## Установка Android `.apk`
+## Android Permissions & Shizuku Setup
 
-### Способ 1: Готовый `.apk` из GitHub Releases (1 клик на телефоне)
+| Permission / Component | Purpose |
+| :--- | :--- |
+| `MANAGE_EXTERNAL_STORAGE` | Full read/write access to shared internal storage (`/storage/emulated/0`) on Android 11+ (API 30+). |
+| `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` | External storage access on Android 10 (API 29) and earlier. |
+| `REQUEST_INSTALL_PACKAGES` | Invoking the Android package installer for local, modified, or merged `.apk` files. |
+| `QUERY_ALL_PACKAGES` | Listing installed applications via `PackageManager` for inspection and APK extraction on Android 11+. |
+| `INTERNET` / `ACCESS_WIFI_STATE` | WebDAV/FTP remote clients and the local Wi-Fi HTTP transfer server. |
+| `androidx.core.content.FileProvider` | Secure `content://` URI sharing for "Open With", system share sheets, and APK install intents. |
+| `rikka.shizuku.ShizukuProvider` | Binder IPC endpoint (`INTERACT_ACROSS_USERS_FULL`) for Shizuku API `13.1.5` authorization and non-root elevated commands. |
 
-Каждый пуш в `main` / `master` и ручной запуск workflow [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) автоматически собирает подписанный `arm64-v8a` APK и публикует его в rolling-релиз **`latest-apk`**:
+To enable Shizuku support on Android, install and start the [Shizuku](https://shizuku.rikka.app/) service (via Wireless Debugging or ADB), then open **Settings → Privileged Access** inside RS Manager and grant Shizuku permission.
 
-1. Откройте раздел **Releases → `latest-apk`** в репозитории на GitHub (или прямую ссылку вида `https://github.com/<owner>/<repo>/releases/download/latest-apk/rs-manager-v0.1.0-arm64.apk`).
-2. Скачайте **`rs-manager-v0.1.0-arm64.apk`** на смартфон.
-3. Откройте скачанный файл и разрешите установку из этого источника (если Android запросит разрешение).
-4. При первом запуске выдайте приложению разрешение **«Доступ ко всем файлам»** (`MANAGE_EXTERNAL_STORAGE`), чтобы свободно работать с `/storage/emulated/0`:
-   *Настройки → Приложения → RS Manager → Разрешения → Доступ ко всем файлам*.
+---
 
-### Способ 2: Локальная сборка `.apk` на ПК
+## Documentation
 
-Понадобятся:
-1. **Java JDK 21** (например, Eclipse Temurin 21, `JAVA_HOME`).
-2. **Android SDK и NDK 27+**:
-   ```bash
-   export ANDROID_HOME="$HOME/Android/Sdk"
-   export NDK_HOME="$ANDROID_HOME/ndk/<версия_ndk>"
-   export PATH="$PATH:$ANDROID_HOME/platform-tools"
-   ```
-3. **Android-таргет Rust**:
-   ```bash
-   rustup target add aarch64-linux-android
-   ```
-4. **Tauri CLI v2**:
-   ```bash
-   npm install -g @tauri-apps/cli@^2
-   ```
-
-Шаги сборки:
-
-```bash
-# 1. Сборка фронтенда
-cd ui && (npm ci || npm install) && npm run build && cd ..
-
-# 2. Инициализация Android-проекта и патч прав AndroidManifest.xml + MainActivity.kt
-./scripts/init-android.sh
-
-# 3. Сборка debug-подписанного APK под arm64-v8a
-cd crates/rs-tauri
-tauri android build --apk --debug --target aarch64
-```
-
-Скрипт `scripts/init-android.sh` идемпотентен и автоматически добавляет в `AndroidManifest.xml` разрешения:
-- `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE` (доступ к памяти Android 10–15);
-- `INTERNET`, `ACCESS_WIFI_STATE` (WebDAV, FTP и Wi-Fi Share);
-- `QUERY_ALL_PACKAGES` (просмотр и извлечение установленных APK на Android 11+),
-а также настраивает `MainActivity.kt` под `WindowInsets` и запрос прав на доступ ко всем файлам.
-
-Установка собранного `.apk` по USB:
-
-```bash
-adb install -r crates/rs-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-```
+- [Architecture Overview](docs/ARCHITECTURE.md) — Workspace layout, VFS path routing, pure-Rust invariants, and Android WebView bridge.
+- [APK Toolkit Reference](docs/APK_TOOLKIT.md) — Technical details of AXML, ARSC, DEX/Smali, zipalign, APK v1/v2 signing, and keystore storage.
+- [Android Build & Release Guide](docs/ANDROID_BUILD.md) — Local SDK/NDK setup, `init-android.sh` patches, release signing, and GitHub Actions CI.
+- [Permissions, Shizuku & Root](docs/SHIZUKU_ROOT.md) — Storage access model, Shizuku API `13.1.5` configuration, and Root (`su`) behavior.
+- [Contributing Guide](CONTRIBUTING.md) — Development workflow, testing standards, clippy rules, and visual audit verification.

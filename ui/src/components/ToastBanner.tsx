@@ -8,19 +8,24 @@ export interface ToastBannerProps {
 
 function ToastStatusIcon({ kind }: { kind: ToastItem["kind"] }) {
   if (kind === "success") {
-    return <CheckCircle2 size={18} strokeWidth={2} aria-hidden="true" />;
+    return <CheckCircle2 size={17} strokeWidth={2.1} aria-hidden="true" />;
   }
   if (kind === "error") {
-    return <AlertCircle size={18} strokeWidth={2} aria-hidden="true" />;
+    return <AlertCircle size={17} strokeWidth={2.1} aria-hidden="true" />;
   }
-  return <Info size={18} strokeWidth={2} aria-hidden="true" />;
+  return <Info size={17} strokeWidth={2.1} aria-hidden="true" />;
 }
 
 export function ToastBanner({ toasts, onDismiss }: ToastBannerProps) {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="md3-snackbar-stack" aria-live="polite" aria-atomic="false">
+    <div
+      className="md3-snackbar-stack"
+      data-testid="toast-banner"
+      aria-live="polite"
+      aria-atomic="false"
+    >
       {toasts.map((toast) => (
         <div
           key={toast.id}
@@ -38,7 +43,7 @@ export function ToastBanner({ toasts, onDismiss }: ToastBannerProps) {
             title="Скрыть"
             onClick={() => onDismiss(toast.id)}
           >
-            <X size={16} strokeWidth={2} aria-hidden="true" />
+            <X size={16} strokeWidth={2.1} aria-hidden="true" />
           </button>
         </div>
       ))}

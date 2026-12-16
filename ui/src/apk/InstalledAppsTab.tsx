@@ -10,6 +10,7 @@ import {
   Smartphone,
   X,
 } from "lucide-react";
+import { listInstalledAppsNative } from "../androidBridge";
 import { copy_entries, list_installed_apks } from "../api";
 import type { InstalledAppEntry } from "../types";
 import { formatApiError, formatBytes, formatOpStats } from "../utils/format";
@@ -44,6 +45,11 @@ export function InstalledAppsTab({
     setLoading(true);
     setError(null);
     try {
+      const nativeApps = listInstalledAppsNative();
+      if (nativeApps !== null) {
+        setApps(nativeApps);
+        return;
+      }
       const list = await list_installed_apks();
       setApps(list);
     } catch (err) {

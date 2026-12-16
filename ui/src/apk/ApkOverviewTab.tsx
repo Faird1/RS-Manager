@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   Cpu,
+  Download,
   FileCode2,
   FolderArchive,
   KeyRound,
@@ -16,13 +17,16 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { installApkNative } from "../androidBridge";
 import { inspect_apk } from "../api";
-import type { ApkInfo, ApkStudioTab } from "../types";
+import type { ApkInfo, ApkStudioTab, PrivilegeMode } from "../types";
 import { formatApiError, formatBytes, getPathBasename } from "../utils/format";
 
 export interface ApkOverviewTabProps {
   apkPath: string;
   reloadToken: number;
+  privilegeMode?: PrivilegeMode;
+  onInstallApk?: (apkPath: string) => void;
   onNavigatePane: (virtualOrLocalPath: string) => void;
   onSwitchTab: (tab: ApkStudioTab) => void;
   onInfoLoaded?: (info: ApkInfo) => void;
@@ -132,6 +136,8 @@ function CollapsibleComponentList({
 export function ApkOverviewTab({
   apkPath,
   reloadToken,
+  privilegeMode,
+  onInstallApk,
   onNavigatePane,
   onSwitchTab,
   onInfoLoaded,
@@ -159,6 +165,27 @@ export function ApkOverviewTab({
   useEffect(() => {
     void loadInfo();
   }, [loadInfo, reloadToken]);
+
+  const handleInstallClick = useCallback(() => {
+    if (onInstallApk) {
+      onInstallApk(apkPath);
+      return;
+    }
+    const res = installApkNative(apkPath, privilegeMode === "shizuku");
+    if (res.ok) {
+      onNotify(
+        "success",
+        res.method === "shizuku"
+          ? "APK установлен через Shizuku"
+          : "Открыт системный установщик APK",
+      );
+    } else {
+      onNotify(
+        "info",
+        res.error || "Установка APK доступна на устройстве Android",
+      );
+    }
+  }, [apkPath, onInstallApk, onNotify, privilegeMode]);
 
   const handleCopy = useCallback(
     (value: string, label = "Скопировано в буфер обмена", feedbackKey?: string) => {
@@ -302,6 +329,14 @@ export function ApkOverviewTab({
           <button
             type="button"
             className="apks-btn-filled"
+            onClick={handleInstallClick}
+          >
+            <Download size={16} />
+            <span>Установить APK</span>
+          </button>
+          <button
+            type="button"
+            className="apks-btn-tonal"
             onClick={() => onNavigatePane(`${apkPath}!/`)}
           >
             <FolderArchive size={16} />

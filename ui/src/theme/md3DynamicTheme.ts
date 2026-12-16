@@ -6,10 +6,16 @@ import {
   hexFromArgb,
   themeFromSourceColor,
 } from "@material/material-color-utilities";
+import {
+  getSystemMaterialYouColors,
+  isAndroidBridgeAvailable,
+  setSystemBarStyle,
+} from "../androidBridge";
 
 export type Md3Mode = "dark" | "light";
 
 export type Md3SeedId =
+  | "system"
   | "ocean"
   | "emerald"
   | "indigo"
@@ -21,46 +27,63 @@ export interface Md3SeedDefinition {
   id: Md3SeedId;
   hex: string;
   label: string;
+  description?: string;
 }
+
+const FALLBACK_SYSTEM_SEED_HEX = "#1A73E8";
 
 /**
  * Curated Material Design 3 seed palette.
- * Default is "ocean" (#1A73E8) — crisp Android / MT Manager blue.
+ * "system" dynamically tracks Android 12+ wallpaper Material You colors,
+ * falling back to "ocean" (#1A73E8) on desktop or Android < 12.
  */
 export const MD3_SEEDS: Record<Md3SeedId, Md3SeedDefinition> = {
+  system: {
+    id: "system",
+    hex: FALLBACK_SYSTEM_SEED_HEX,
+    label: "Системные",
+    description: "Material You из обоев Android 12+",
+  },
   ocean: {
     id: "ocean",
     hex: "#1A73E8",
     label: "Океан",
+    description: "Сбалансированный синий Material Design 3",
   },
   emerald: {
     id: "emerald",
     hex: "#0F8A5F",
     label: "Изумруд",
+    description: "Спокойный зелёный акцент",
   },
   indigo: {
     id: "indigo",
     hex: "#3F51B5",
     label: "Индиго",
+    description: "Сдержанный индиго-синий",
   },
   amber: {
     id: "amber",
     hex: "#B86E00",
     label: "Янтарь",
+    description: "Тёплый янтарный тон",
   },
   crimson: {
     id: "crimson",
     hex: "#C62828",
     label: "Рубин",
+    description: "Глубокий рубиновый акцент",
   },
   violet: {
     id: "violet",
     hex: "#6750A4",
     label: "Фиолет",
+    description: "Классический фиолетовый Material You",
   },
 };
 
 export const MD3_SEED_LIST: readonly Md3SeedDefinition[] = [
+  MD3_SEEDS.system,
   MD3_SEEDS.ocean,
   MD3_SEEDS.emerald,
   MD3_SEEDS.indigo,
@@ -69,15 +92,44 @@ export const MD3_SEED_LIST: readonly Md3SeedDefinition[] = [
   MD3_SEEDS.violet,
 ];
 
-export const DEFAULT_MD3_SEED: Md3SeedId = "ocean";
+export const DEFAULT_MD3_SEED = "ocean" as const;
 
 export type Md3TokenMap = Record<string, string>;
 
 const HEX_COLOR_RE = /^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
+function normalizeHexColor(rawHex: string): string | null {
+  const match = HEX_COLOR_RE.exec(rawHex.trim());
+  if (!match) return null;
+  const raw = match[1];
+  const rgb = raw.length === 8 ? raw.slice(2) : raw;
+  return `#${rgb.toUpperCase()}`;
+}
+
 /**
- * Resolves either a named seed id (e.g. "ocean") or a raw hex string (e.g. "#1A73E8")
- * into a canonical "#RRGGBB" hex color, falling back to the default "ocean" seed.
+ * Returns the Android 12+ system Material You seed color ("#RRGGBB") when
+ * available via the native bridge, or null on desktop / Android < 12.
+ */
+export function getSystemSeedHex(): string | null {
+  const systemColors = getSystemMaterialYouColors();
+  if (!systemColors.available || !systemColors.seed) {
+    return null;
+  }
+  return normalizeHexColor(systemColors.seed);
+}
+
+/**
+ * Returns true when running on Android 12+ with dynamic wallpaper Material You
+ * colors available through the native bridge.
+ */
+export function hasSystemMaterialYou(): boolean {
+  return getSystemSeedHex() !== null;
+}
+
+/**
+ * Resolves either a named seed id (including "system") or a raw hex string
+ * (e.g. "#1A73E8") into a canonical "#RRGGBB" hex color, falling back to
+ * the default "ocean" seed.
  */
 export function resolveSeedHex(seed: string): {
   seedId: Md3SeedId | null;
@@ -85,22 +137,28 @@ export function resolveSeedHex(seed: string): {
 } {
   const trimmed = seed.trim();
   const lower = trimmed.toLowerCase();
+  if (lower === "system") {
+    return {
+      seedId: "system",
+      hex: getSystemSeedHex() ?? FALLBACK_SYSTEM_SEED_HEX,
+    };
+  }
   if (lower in MD3_SEEDS) {
     const def = MD3_SEEDS[lower as Md3SeedId];
     return { seedId: def.id, hex: def.hex };
   }
-  const match = HEX_COLOR_RE.exec(trimmed);
-  if (match) {
-    const raw = match[1];
-    const rgb = raw.length === 8 ? raw.slice(2) : raw;
-    return { seedId: null, hex: `#${rgb.toUpperCase()}` };
+  const normalized = normalizeHexColor(trimmed);
+  if (normalized) {
+    return { seedId: null, hex: normalized };
   }
   return { seedId: DEFAULT_MD3_SEED, hex: MD3_SEEDS[DEFAULT_MD3_SEED].hex };
 }
 
 /**
- * Produces a contrast-calibrated semantic accent color using HCT + subtle
- * Material You hue harmonization toward the active theme seed.
+ * Produces a contrast-calibrated, low-glare semantic accent color using
+ * Material You HCT hue harmonization (`Blend.harmonize`) toward the active
+ * theme seed with refined chroma caps so file icons remain cohesive across
+ * both System Monet and preset palettes.
  */
 function computeSemanticColor(
   baseHex: string,
@@ -108,18 +166,18 @@ function computeSemanticColor(
   isDark: boolean,
   darkTone: number,
   lightTone: number,
-  maxChroma?: number,
+  maxChroma: number,
 ): string {
   const harmonized = Blend.harmonize(argbFromHex(baseHex), sourceArgb);
   const hct = Hct.fromInt(harmonized);
-  const chroma = maxChroma !== undefined ? Math.min(hct.chroma, maxChroma) : hct.chroma;
+  const chroma = Math.min(hct.chroma, maxChroma);
   const palette = TonalPalette.fromHueAndChroma(hct.hue, chroma);
   return hexFromArgb(palette.tone(isDark ? darkTone : lightTone));
 }
 
 /**
  * Computes the complete Material Design 3 CSS custom property map for a given
- * mode ("dark" | "light") and seed (named seed id or arbitrary hex color),
+ * mode ("dark" | "light") and seed (named seed id, "system", or arbitrary hex),
  * including the official MD3 Surface Container tonal ladder (N-4..N-22 dark,
  * N-90..N-100 light) and harmonized file-type semantic tokens.
  */
@@ -191,19 +249,21 @@ export function computeMd3Tokens(mode: Md3Mode, seed: string): Md3TokenMap {
     "--md-sys-color-scrim": hexFromArgb(scheme.scrim),
     "--md-sys-color-shadow": hexFromArgb(scheme.shadow),
 
-    // File-type semantic accents (HCT contrast-calibrated & seed-harmonized)
-    "--rs-folder": computeSemanticColor("#FFC107", sourceArgb, isDark, 82, 50, 72),
-    "--rs-apk": computeSemanticColor("#22C55E", sourceArgb, isDark, 78, 44, 62),
-    "--rs-archive": computeSemanticColor("#F97316", sourceArgb, isDark, 76, 48, 64),
-    "--rs-code": computeSemanticColor("#38BDF8", sourceArgb, isDark, 78, 46, 56),
-    "--rs-media": computeSemanticColor("#EC4899", sourceArgb, isDark, 76, 48, 58),
-    "--rs-binary": computeSemanticColor("#94A3B8", sourceArgb, isDark, 72, 46, 18),
+    // File-type semantic accents (HCT harmonized to active seed, soft cohesive chroma)
+    "--rs-folder": computeSemanticColor("#E5B53B", sourceArgb, isDark, 80, 48, 44),
+    "--rs-apk": computeSemanticColor("#3EB489", sourceArgb, isDark, 78, 42, 40),
+    "--rs-archive": computeSemanticColor("#E0864B", sourceArgb, isDark, 78, 46, 42),
+    "--rs-code": computeSemanticColor("#5BA8D6", sourceArgb, isDark, 78, 44, 38),
+    "--rs-media": computeSemanticColor("#D273A2", sourceArgb, isDark, 78, 46, 38),
+    "--rs-binary": computeSemanticColor("#8E98A8", sourceArgb, isDark, 74, 46, 14),
   };
 }
 
 /**
  * Computes and applies all Material Design 3 CSS variables to document.documentElement
- * (or a custom target element) and synchronizes color-scheme + data-theme/data-seed.
+ * (or a custom target element), synchronizes color-scheme + data-theme/data-seed,
+ * sets `data-android-insets` to prevent double status-bar padding, and updates
+ * native Android system bar colors to match the MD3 TopAppBar surface container.
  */
 export function applyMd3Theme(
   mode: Md3Mode,
@@ -224,6 +284,12 @@ export function applyMd3Theme(
     if (seedId) {
       el.setAttribute("data-seed", seedId);
     }
+    el.dataset.androidInsets = isAndroidBridgeAvailable() ? "native" : "css";
+  }
+
+  const barBg = tokens["--md-sys-color-surface-container"];
+  if (barBg) {
+    setSystemBarStyle(barBg, barBg, mode === "light");
   }
 
   return tokens;

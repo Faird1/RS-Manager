@@ -17,13 +17,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { execShizukuCommand, getShizukuStatus } from "../androidBridge";
 import { run_shell_command } from "../api";
-import type { ShellCommandResult } from "../types";
+import type { PrivilegeMode, ShellCommandResult } from "../types";
 import { formatApiError } from "../utils/format";
 
 export interface TerminalModalProps {
   currentDir: string;
   rootMode: boolean;
+  privilegeMode?: PrivilegeMode;
   onClose: () => void;
   onNotify: (kind: "success" | "error" | "info", text: string) => void;
 }
@@ -33,6 +35,7 @@ interface TranscriptEntry {
   command: string;
   cwd: string;
   usedRoot: boolean;
+  usedShizuku: boolean;
   timestamp: string;
   result: ShellCommandResult | null;
   error: string | null;
@@ -42,6 +45,10 @@ const QUICK_COMMANDS = ["ls -la", "pwd", "df -h", "uname -a"] as const;
 
 function isVirtualPath(p: string): boolean {
   return /^(zip|apk|net):\/\//i.test(p);
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function nowTimeLabel(): string {
@@ -55,13 +62,20 @@ function nowTimeLabel(): string {
 export function TerminalModal({
   currentDir,
   rootMode,
+  privilegeMode,
   onClose,
   onNotify,
 }: TerminalModalProps) {
   const [cwd, setCwd] = useState<string>(() =>
     currentDir && !isVirtualPath(currentDir) ? currentDir : "/",
   );
-  const [useRoot, setUseRoot] = useState<boolean>(rootMode);
+  const [execMode, setExecMode] = useState<PrivilegeMode>(() => {
+    if (privilegeMode) return privilegeMode;
+    if (rootMode) return "root";
+    return getShizukuStatus().permission_granted ? "shizuku" : "normal";
+  });
+  const useRoot = execMode === "root";
+  const useShizuku = execMode === "shizuku";
   const [command, setCommand] = useState("");
   const [running, setRunning] = useState(false);
 
@@ -109,12 +123,45 @@ export function TerminalModal({
       );
 
       const effectiveCwd = cwd.trim() || null;
-      const requestedRoot = useRoot;
+      const requestedRoot = execMode === "root";
+      const requestedShizuku = execMode === "shizuku";
       const entryId = entryIdRef.current++;
       const timestamp = nowTimeLabel();
 
       setRunning(true);
       try {
+        if (requestedShizuku) {
+          const fullCmd =
+            effectiveCwd && effectiveCwd !== "/"
+              ? `cd ${shellQuote(effectiveCwd)} && ${cmd}`
+              : cmd;
+          const shzRes = execShizukuCommand(fullCmd);
+          if (shzRes !== null) {
+            const mapped: ShellCommandResult = {
+              command: cmd,
+              cwd: effectiveCwd || "/",
+              exit_code: shzRes.exit_code,
+              stdout: shzRes.stdout,
+              stderr: shzRes.stderr,
+              used_root: false,
+            };
+            setEntries((prev) => [
+              ...prev,
+              {
+                id: entryId,
+                command: cmd,
+                cwd: effectiveCwd || "/",
+                usedRoot: false,
+                usedShizuku: true,
+                timestamp,
+                result: mapped,
+                error: null,
+              },
+            ]);
+            return;
+          }
+        }
+
         const result = await run_shell_command(
           cmd,
           effectiveCwd,
@@ -130,6 +177,7 @@ export function TerminalModal({
             command: cmd,
             cwd: result.cwd || effectiveCwd || "/",
             usedRoot: result.used_root,
+            usedShizuku: false,
             timestamp,
             result,
             error: null,
@@ -144,6 +192,7 @@ export function TerminalModal({
             command: cmd,
             cwd: effectiveCwd || "/",
             usedRoot: requestedRoot,
+            usedShizuku: false,
             timestamp,
             result: null,
             error: msg,
@@ -155,7 +204,7 @@ export function TerminalModal({
         window.setTimeout(() => inputRef.current?.focus(), 0);
       }
     },
-    [cwd, useRoot, running, onNotify],
+    [cwd, execMode, running, onNotify],
   );
 
   const handleSubmit = (e: FormEvent) => {
@@ -235,18 +284,35 @@ export function TerminalModal({
             <div className="md3-term-title-wrap">
               <h2 className="md3-term-title">Терминал</h2>
               <span className="md3-term-subtitle md3-term-mono">
-                {useRoot ? "root (su)" : "shell"}
+                {useShizuku ? "shizuku (SHZ)" : useRoot ? "root (su)" : "shell"}
               </span>
             </div>
           </div>
 
           <div className="md3-term-header-actions">
+            {/* Shizuku Toggle Chip */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={useShizuku}
+              onClick={() =>
+                setExecMode((prev) => (prev === "shizuku" ? "normal" : "shizuku"))
+              }
+              className={`md3-term-root-chip ${useShizuku ? "is-shizuku" : ""}`}
+              title="Выполнение команд через Shizuku"
+            >
+              <Shield size={15} strokeWidth={2} />
+              <span>SHZ</span>
+            </button>
+
             {/* Root (su) Toggle Chip */}
             <button
               type="button"
               role="switch"
               aria-checked={useRoot}
-              onClick={() => setUseRoot((v) => !v)}
+              onClick={() =>
+                setExecMode((prev) => (prev === "root" ? "normal" : "root"))
+              }
               className={`md3-term-root-chip ${useRoot ? "is-root" : ""}`}
             >
               {useRoot ? (
@@ -346,7 +412,7 @@ export function TerminalModal({
                           entry.usedRoot ? "is-root" : ""
                         }`}
                       >
-                        {entry.usedRoot ? "root#" : "$"}
+                        {entry.usedRoot ? "root#" : entry.usedShizuku ? "shz$" : "$"}
                       </span>
                       <span className="md3-term-card-cwd">{entry.cwd}</span>
                       <span className="md3-term-card-cmd-text">
@@ -356,6 +422,11 @@ export function TerminalModal({
 
                     <div className="md3-term-card-meta">
                       <span className="md3-term-time">{entry.timestamp}</span>
+                      {entry.usedShizuku && (
+                        <span className="md3-term-badge md3-term-badge--shizuku">
+                          SHZ
+                        </span>
+                      )}
                       {entry.usedRoot && (
                         <span className="md3-term-badge md3-term-badge--error">
                           su
@@ -428,7 +499,7 @@ export function TerminalModal({
               useRoot ? "is-root" : ""
             }`}
           >
-            {useRoot ? "#" : "$"}
+            {useRoot ? "#" : useShizuku ? "S$" : "$"}
           </span>
           <input
             ref={inputRef}
@@ -555,7 +626,7 @@ const TERMINAL_STYLES = `
   align-items: center;
   gap: 6px;
   min-height: 38px;
-  padding: 0 12px;
+  padding: 0 11px;
   border-radius: var(--md-sys-shape-corner-full);
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-high);
@@ -570,6 +641,17 @@ const TERMINAL_STYLES = `
   background: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
   border-color: var(--md-sys-color-error);
+}
+
+.md3-term-root-chip.is-shizuku {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  border-color: var(--md-sys-color-tertiary);
+}
+
+.md3-term-badge--shizuku {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
 }
 
 .md3-term-icon-btn {

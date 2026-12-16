@@ -386,3 +386,44 @@ pub struct ShellCommandResult {
     pub stderr: String,
     pub used_root: bool,
 }
+
+// --- Storage Analyzer, Multi-Keystore & Dev Toolbox Models ---
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageItem {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub file_count: usize,
+    pub percent: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageAnalysis {
+    pub root_path: String,
+    pub total_size: u64,
+    pub total_files: usize,
+    pub total_dirs: usize,
+    pub empty_dirs: Vec<String>,
+    pub children: Vec<StorageItem>,
+    pub largest_files: Vec<StorageItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningKeyInfo {
+    pub id: String,
+    pub name: String,
+    pub subject: String,
+    pub sha256_fingerprint: String,
+    pub created_unix: i64,
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextTransformResult {
+    pub operation: String,
+    pub output: String,
+    pub byte_length: usize,
+}
+

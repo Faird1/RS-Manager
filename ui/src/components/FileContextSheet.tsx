@@ -5,6 +5,8 @@ import {
   ChevronRight,
   Copy,
   Database,
+  Download,
+  ExternalLink,
   File,
   FileArchive,
   FileCode2,
@@ -18,6 +20,7 @@ import {
   ListOrdered,
   Package,
   Pencil,
+  Share2,
   Shield,
   Trash2,
   X,
@@ -27,6 +30,9 @@ import { formatBytes, formatDate, getPathBasename } from "../utils/format";
 
 export type FileContextAction =
   | "open"
+  | "install_apk"
+  | "open_with"
+  | "share"
   | "browse_archive"
   | "extract_here"
   | "extract_to_other"
@@ -84,7 +90,7 @@ const RS_CTX_CSS = `
   border-top-right-radius: var(--md-sys-shape-corner-xl);
   border-top: 1px solid var(--md-sys-color-outline-variant);
   box-shadow: var(--md-sys-elevation-3);
-  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  padding-bottom: max(12px, var(--rs-safe-bottom, 0px));
   overflow: hidden;
   animation: rs-ctx-slide-up 0.18s cubic-bezier(0.2, 0, 0, 1);
 }
@@ -432,12 +438,21 @@ export function FileContextSheet({
       accent: true,
     });
   } else if (isApk || isSplitBundle) {
+    if (ext === "apk") {
+      listActions.push({
+        action: "install_apk",
+        title: "Установить APK",
+        subtitle: "Системный установщик или Shizuku",
+        icon: <Download size={17} />,
+        accent: true,
+      });
+    }
     listActions.push({
       action: "apk_studio",
       title: "APK Студия",
       subtitle: "AXML, ARSC, DEX/Smali, подпись и клон",
       icon: <Package size={17} />,
-      accent: true,
+      accent: ext !== "apk",
     });
     listActions.push({
       action: "browse_archive",
@@ -488,6 +503,18 @@ export function FileContextSheet({
   }
 
   if (!entry.is_dir) {
+    listActions.push({
+      action: "open_with",
+      title: "Открыть с помощью",
+      subtitle: "Выбрать внешнее приложение Android",
+      icon: <ExternalLink size={17} />,
+    });
+    listActions.push({
+      action: "share",
+      title: "Поделиться",
+      subtitle: "Отправить файл через системное меню",
+      icon: <Share2 size={17} />,
+    });
     listActions.push({
       action: "code_editor",
       title: "Редактор кода",

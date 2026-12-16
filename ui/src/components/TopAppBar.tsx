@@ -5,17 +5,21 @@ import {
   Moon,
   Search,
   Settings,
+  Shield,
   ShieldAlert,
   Sun,
   X,
 } from "lucide-react";
 import type { ThemeMode } from "../types";
 
+export type PrivilegeMode = "normal" | "root" | "shizuku";
+
 export interface TopAppBarProps {
   activePane: "left" | "right";
   activePath: string;
   selectedCount: number;
   rootMode: boolean;
+  privilegeMode?: PrivilegeMode;
   themeMode: ThemeMode;
   onOpenDrawer: () => void;
   onClearSelection: () => void;
@@ -42,6 +46,7 @@ export function TopAppBar({
   activePath,
   selectedCount,
   rootMode,
+  privilegeMode,
   themeMode,
   onOpenDrawer,
   onClearSelection,
@@ -54,6 +59,8 @@ export function TopAppBar({
   const paneShort = activePane === "left" ? "Л" : "П";
   const paneFull = activePane === "left" ? "Левая панель" : "Правая панель";
   const themeLabel = THEME_LABELS[themeMode];
+  const effectivePrivilege: PrivilegeMode =
+    privilegeMode ?? (rootMode ? "root" : "normal");
 
   return (
     <header
@@ -104,16 +111,29 @@ export function TopAppBar({
             </span>
           )}
 
-          {rootMode && !isContextual && (
+          {!isContextual && effectivePrivilege === "root" && (
             <button
               type="button"
-              className="md3-top-bar__root-chip"
+              className="md3-top-bar__priv-chip md3-top-bar__root-chip"
               onClick={onOpenSettings}
               aria-label="Режим Root (su) активен"
               title="Режим Root (su) активен — открыть настройки"
             >
-              <ShieldAlert size={12} strokeWidth={2.2} aria-hidden="true" />
+              <ShieldAlert size={11} strokeWidth={2.2} aria-hidden="true" />
               <span>SU</span>
+            </button>
+          )}
+
+          {!isContextual && effectivePrivilege === "shizuku" && (
+            <button
+              type="button"
+              className="md3-top-bar__priv-chip md3-top-bar__priv-chip--shizuku"
+              onClick={onOpenSettings}
+              aria-label="Режим Shizuku активен"
+              title="Режим Shizuku активен — открыть настройки"
+            >
+              <Shield size={11} strokeWidth={2.2} aria-hidden="true" />
+              <span>SHZ</span>
             </button>
           )}
         </div>

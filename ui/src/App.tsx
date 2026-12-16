@@ -1,13 +1,23 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  getShizukuStatus,
+  installApkNative,
+  openWithSystem,
+  requestShizukuPermission,
+  shareFilesNative,
+  type ShizukuStatus,
+} from "./androidBridge";
+import {
   ApiError,
+  add_user_bookmark,
   copy_entries,
   create_archive,
   create_dir,
@@ -16,17 +26,22 @@ import {
   delete_entries,
   extract_archive,
   get_bookmarks,
+  get_privilege_mode,
   get_root_mode,
   list_dir,
+  list_user_bookmarks,
   move_entries,
   net_download_to_local,
   net_list_dir,
   net_upload_from_local,
+  remove_user_bookmark,
   rename_entry,
+  set_privilege_mode,
   set_root_mode,
   wifi_share_status,
 } from "./api";
 import { ApkStudioModal } from "./apk/ApkStudioModal";
+import { KeystoreManagerModal } from "./apk/KeystoreManagerModal";
 import {
   ActionModals,
   SortFilterModal,
@@ -35,6 +50,7 @@ import {
 } from "./components/ActionModals";
 import { BatchRenameModal } from "./components/BatchRenameModal";
 import { BottomToolbar } from "./components/BottomToolbar";
+import { DevToolboxModal } from "./components/DevToolboxModal";
 import { DiffModal } from "./components/DiffModal";
 import {
   FileContextSheet,
@@ -45,9 +61,15 @@ import { NavDrawer } from "./components/NavDrawer";
 import { PropertiesModal } from "./components/PropertiesModal";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { StorageAnalyzerModal } from "./components/StorageAnalyzerModal";
 import { ToastBanner } from "./components/ToastBanner";
 import { TopAppBar } from "./components/TopAppBar";
-import { DEFAULT_MD3_SEED, applyMd3Theme } from "./theme/md3DynamicTheme";
+import {
+  DEFAULT_MD3_SEED,
+  applyMd3Theme,
+  getSystemSeedHex,
+  hasSystemMaterialYou,
+} from "./theme/md3DynamicTheme";
 import { ToolsModalHost } from "./tools/ToolsModalHost";
 import type {
   ActiveToolModal,
@@ -58,13 +80,18 @@ import type {
   OpStats,
   PaneId,
   PaneState,
+  PrivilegeMode,
   SortBy,
   ThemeMode,
   ThemeSeed,
   ToastItem,
   WifiShareStatus,
 } from "./types";
-import { formatApiError, formatOpStats } from "./utils/format";
+import {
+  formatApiError,
+  formatOpStats,
+  getPathBasename,
+} from "./utils/format";
 
 const THEME_MODE_STORAGE_KEY = "rs_manager_theme_mode";
 const THEME_SEED_STORAGE_KEY = "rs_manager_theme_seed";
@@ -72,6 +99,7 @@ const DEBUG_TOOLS_STORAGE_KEY = "rs-manager-devtools";
 
 const VALID_THEME_MODES: readonly ThemeMode[] = ["dark", "light", "system"];
 const VALID_THEME_SEEDS: readonly ThemeSeed[] = [
+  "system",
   "ocean",
   "emerald",
   "indigo",
@@ -154,7 +182,10 @@ function readStoredThemeMode(): ThemeMode {
 }
 
 function readStoredThemeSeed(): ThemeSeed {
-  if (typeof window === "undefined") return DEFAULT_MD3_SEED;
+  const defaultSeed: ThemeSeed = hasSystemMaterialYou()
+    ? "system"
+    : DEFAULT_MD3_SEED;
+  if (typeof window === "undefined") return defaultSeed;
   try {
     const raw = window.localStorage.getItem(THEME_SEED_STORAGE_KEY);
     if (raw && (VALID_THEME_SEEDS as readonly string[]).includes(raw)) {
@@ -163,7 +194,7 @@ function readStoredThemeSeed(): ThemeSeed {
   } catch {
     // Ignore storage access errors
   }
-  return DEFAULT_MD3_SEED;
+  return defaultSeed;
 }
 
 function readStoredDebugTools(): boolean {
@@ -197,6 +228,66 @@ function getEntryExtension(entry: FileEntry): string {
   const idx = entry.name.lastIndexOf(".");
   if (idx <= 0 || idx === entry.name.length - 1) return "";
   return entry.name.slice(idx + 1).toLowerCase();
+}
+
+function inferMimeType(entry: FileEntry): string {
+  const ext = getEntryExtension(entry);
+  switch (ext) {
+    case "apk":
+      return "application/vnd.android.package-archive";
+    case "pdf":
+      return "application/pdf";
+    case "zip":
+    case "jar":
+    case "xapk":
+    case "apks":
+      return "application/zip";
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    case "svg":
+      return "image/svg+xml";
+    case "mp3":
+      return "audio/mpeg";
+    case "ogg":
+      return "audio/ogg";
+    case "wav":
+      return "audio/wav";
+    case "mp4":
+      return "video/mp4";
+    case "webm":
+      return "video/webm";
+    case "mkv":
+      return "video/x-matroska";
+    case "json":
+      return "application/json";
+    case "xml":
+      return "application/xml";
+    case "html":
+    case "htm":
+      return "text/html";
+    case "txt":
+    case "md":
+    case "log":
+    case "csv":
+    case "rs":
+    case "ts":
+    case "tsx":
+    case "js":
+    case "py":
+    case "kt":
+    case "java":
+    case "sh":
+      return "text/plain";
+    default:
+      return "*/*";
+  }
 }
 
 function parseNetPath(
@@ -351,7 +442,7 @@ export default function App() {
     );
   }, []);
 
-  // --- Panes, Navigation History & MT Manager 50/50 Draggable Split ---
+  // --- Panes, Navigation History & 50/50 Draggable Split ---
   const [panes, setPanes] = useState<{ left: PaneState; right: PaneState }>({
     left: createInitialPane("left", "Левая"),
     right: createInitialPane("right", "Правая"),
@@ -376,12 +467,26 @@ export default function App() {
   const dividerDraggedRef = useRef(false);
   const dividerLastTapRef = useRef(0);
 
-  // --- Shell & Navigation State ---
+  // --- Shell, Dynamic Theme Bridge, Shizuku & Navigation State ---
+  const [systemMaterialYouAvailable, setSystemMaterialYouAvailable] =
+    useState<boolean>(() => hasSystemMaterialYou());
+  const [systemSeedHex, setSystemSeedHex] = useState<string | null>(() =>
+    getSystemSeedHex(),
+  );
+  const [shizukuStatus, setShizukuStatus] = useState<ShizukuStatus>(() =>
+    getShizukuStatus(),
+  );
+  const [privilegeMode, setPrivilegeMode] = useState<PrivilegeMode>("normal");
+  const rootMode = privilegeMode === "root";
   const [bookmarks, setBookmarks] = useState<BookmarkPath[]>([]);
+  const [userBookmarks, setUserBookmarks] = useState<BookmarkPath[]>([]);
+  const userBookmarkPaths = useMemo(
+    () => userBookmarks.map((b) => b.path),
+    [userBookmarks],
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sortFilterOpen, setSortFilterOpen] = useState(false);
-  const [rootMode, setRootMode] = useState(false);
   const [wifiStatus, setWifiStatus] = useState<WifiShareStatus | null>(null);
 
   // --- Modals, Sheets & Power Tools ---
@@ -395,6 +500,12 @@ export default function App() {
   >(null);
   const [propertiesPath, setPropertiesPath] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [storageAnalyzerOpen, setStorageAnalyzerOpen] = useState(false);
+  const [devToolboxOpen, setDevToolboxOpen] = useState(false);
+  const [keystoreManagerOpen, setKeystoreManagerOpen] = useState(false);
+  const [selectedSigningKeyId, setSelectedSigningKeyId] =
+    useState<string>("builtin-rs-manager");
+  const [keystoreRefreshToken, setKeystoreRefreshToken] = useState(0);
   const [diffState, setDiffState] = useState<DiffModalState>({
     open: false,
     mode: "dirs",
@@ -437,6 +548,47 @@ export default function App() {
     } catch {
       // Wi-Fi share may be unavailable in some environments; keep previous/null
     }
+  }, []);
+
+  const refreshNativeBridgeState = useCallback(() => {
+    setShizukuStatus(getShizukuStatus());
+    const nextSysAvail = hasSystemMaterialYou();
+    const nextSysHex = getSystemSeedHex();
+    setSystemMaterialYouAvailable(nextSysAvail);
+    setSystemSeedHex(nextSysHex);
+    if (themeSeed === "system") {
+      applyMd3Theme(resolveTheme(themeMode), "system");
+    }
+  }, [themeMode, themeSeed]);
+
+  useEffect(() => {
+    refreshNativeBridgeState();
+    const onFocus = () => refreshNativeBridgeState();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshNativeBridgeState();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refreshNativeBridgeState]);
+
+  const reloadBookmarks = useCallback(async () => {
+    const [allRes, userRes] = await Promise.allSettled([
+      get_bookmarks(),
+      list_user_bookmarks(),
+    ]);
+    if (allRes.status === "fulfilled") {
+      setBookmarks(allRes.value);
+    }
+    if (userRes.status === "fulfilled") {
+      setUserBookmarks(userRes.value);
+    }
+    return allRes.status === "fulfilled" ? allRes.value : null;
   }, []);
 
   // --- Core Directory Loading (Local, Archive VFS `!/`, Network `net://`) ---
@@ -568,16 +720,28 @@ export default function App() {
     ]);
   }, [loadPane]);
 
-  // Initial mount: bookmarks, root mode, Wi-Fi Share status, and both panes
+  // Initial mount: bookmarks, privilege mode, Wi-Fi Share status, and both panes
   useEffect(() => {
     let mounted = true;
 
     void (async () => {
       try {
-        const enabled = await get_root_mode();
-        if (mounted) setRootMode(enabled);
+        const mode = await get_privilege_mode();
+        if (
+          mounted &&
+          (mode === "normal" || mode === "root" || mode === "shizuku")
+        ) {
+          setPrivilegeMode(mode);
+          return;
+        }
       } catch {
-        // Ignore if backend does not report root mode yet
+        // Fall back to legacy get_root_mode if needed
+      }
+      try {
+        const enabled = await get_root_mode();
+        if (mounted) setPrivilegeMode(enabled ? "root" : "normal");
+      } catch {
+        // Ignore if backend does not report privilege mode yet
       }
     })();
 
@@ -587,9 +751,8 @@ export default function App() {
     void (async () => {
       let secondaryPath: string | null = null;
       try {
-        const list = await get_bookmarks();
-        if (!mounted) return;
-        setBookmarks(list);
+        const list = await reloadBookmarks();
+        if (!mounted || !list) return;
         const primaryPath = list[0]?.path;
         const preferred =
           list.find(
@@ -621,7 +784,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [loadPane, pushToast, refreshWifiStatus]);
+  }, [loadPane, pushToast, refreshWifiStatus, reloadBookmarks]);
 
   const activePane = panes[activePaneId];
   const oppositePaneId: PaneId = activePaneId === "left" ? "right" : "left";
@@ -763,12 +926,41 @@ export default function App() {
     [loadPane],
   );
 
-  // --- Root Mode ---
+  // --- Privilege Mode (Normal / Shizuku / Root) & Shizuku Permission ---
+  const handleSelectPrivilegeMode = useCallback(
+    async (mode: PrivilegeMode) => {
+      try {
+        const applied = await set_privilege_mode(mode);
+        const nextMode: PrivilegeMode =
+          applied === "root" || applied === "shizuku" ? applied : "normal";
+        setPrivilegeMode(nextMode);
+        const label =
+          nextMode === "root"
+            ? "Режим Root (su) включён"
+            : nextMode === "shizuku"
+              ? "Режим Shizuku включён"
+              : "Обычный режим доступа";
+        pushToast("info", label);
+
+        if (nextMode === "shizuku") {
+          const st = getShizukuStatus();
+          setShizukuStatus(st);
+          if (st.binder_alive && !st.permission_granted) {
+            requestShizukuPermission();
+          }
+        }
+      } catch (err) {
+        pushToast("error", formatApiError(err));
+      }
+    },
+    [pushToast],
+  );
+
   const handleToggleRootMode = useCallback(
     async (enabled: boolean) => {
       try {
         await set_root_mode(enabled);
-        setRootMode(enabled);
+        setPrivilegeMode(enabled ? "root" : "normal");
         pushToast(
           "info",
           enabled ? "Режим Root (su) включён" : "Режим Root (su) отключён",
@@ -778,6 +970,70 @@ export default function App() {
       }
     },
     [pushToast],
+  );
+
+  const handleRequestShizuku = useCallback(() => {
+    const requested = requestShizukuPermission();
+    const st = getShizukuStatus();
+    setShizukuStatus(st);
+    if (st.permission_granted) {
+      pushToast("success", "Доступ Shizuku уже предоставлен");
+    } else if (requested) {
+      pushToast("info", "Запрос разрешения Shizuku отправлен");
+    } else {
+      pushToast(
+        "info",
+        "Служба Shizuku недоступна (запустите Shizuku на устройстве Android)",
+      );
+    }
+  }, [pushToast]);
+
+  // --- Custom User Bookmarks (Pin / Unpin Current Folder) ---
+  const handlePinCurrentFolder = useCallback(async () => {
+    const path = panesRef.current[activePaneId].currentPath;
+    if (!path) return;
+    const label = path === "/" ? "Корень /" : getPathBasename(path);
+    try {
+      await add_user_bookmark(label, path);
+      await reloadBookmarks();
+      pushToast("success", `Папка «${label}» закреплена в закладках`);
+    } catch (err) {
+      pushToast("error", formatApiError(err));
+    }
+  }, [activePaneId, pushToast, reloadBookmarks]);
+
+  const handleRemoveUserBookmark = useCallback(
+    async (path: string) => {
+      try {
+        await remove_user_bookmark(path);
+        await reloadBookmarks();
+        pushToast("info", "Закладка удалена");
+      } catch (err) {
+        pushToast("error", formatApiError(err));
+      }
+    },
+    [pushToast, reloadBookmarks],
+  );
+
+  // --- Native Android Bridge Actions (APK Install, Open With, Share) ---
+  const handleInstallApk = useCallback(
+    (apkPath: string) => {
+      const res = installApkNative(apkPath, privilegeMode === "shizuku");
+      if (res.ok) {
+        pushToast(
+          "success",
+          res.method === "shizuku"
+            ? "APK установлен через Shizuku"
+            : "Открыт системный установщик APK",
+        );
+      } else {
+        pushToast(
+          "info",
+          res.error || "Установка APK доступна в приложении Android",
+        );
+      }
+    },
+    [privilegeMode, pushToast],
   );
 
   // --- Smart File / Folder / Archive / APK / Media / SQLite / DEX Opener ---
@@ -1131,7 +1387,7 @@ export default function App() {
     return selectedApk?.path ?? null;
   }, [activePaneId]);
 
-  // --- FileContextSheet Action Dispatcher (all 17 actions) ---
+  // --- FileContextSheet Action Dispatcher (all 20 actions) ---
   const handleContextAction = useCallback(
     (action: FileContextAction, entry: FileEntry) => {
       const sheetPaneId = contextSheet?.paneId ?? activePaneId;
@@ -1144,6 +1400,30 @@ export default function App() {
         case "open":
           handleOpenEntry(sheetPaneId, entry);
           break;
+        case "install_apk":
+          handleInstallApk(entry.path);
+          break;
+        case "open_with": {
+          const mime = inferMimeType(entry);
+          const res = openWithSystem(entry.path, mime);
+          if (!res.ok) {
+            pushToast(
+              "info",
+              res.error || "Открытие внешним приложением доступно на Android",
+            );
+          }
+          break;
+        }
+        case "share": {
+          const res = shareFilesNative([entry.path]);
+          if (!res.ok) {
+            pushToast(
+              "info",
+              res.error || "Системное меню «Поделиться» доступно на Android",
+            );
+          }
+          break;
+        }
         case "browse_archive":
           void loadPane(sheetPaneId, `${entry.path}!/`);
           break;
@@ -1281,6 +1561,7 @@ export default function App() {
       activePaneId,
       contextSheet,
       handleExtractArchive,
+      handleInstallApk,
       handleOpenEntry,
       handleTransfer,
       loadPane,
@@ -1482,6 +1763,7 @@ export default function App() {
         activePath={activePane.currentPath}
         selectedCount={activePane.selectedPaths.length}
         rootMode={rootMode}
+        privilegeMode={privilegeMode}
         themeMode={themeMode}
         onOpenDrawer={() => setDrawerOpen(true)}
         onClearSelection={() => handleClearSelection(activePaneId)}
@@ -1491,7 +1773,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Authentic MT Manager 50% | 50% Side-by-Side Dual-Pane Workspace */}
+      {/* Side-by-Side 50% | 50% Dual-Pane Workspace */}
       <main ref={workspaceRef} className="rs-workspace">
         {renderPane("left", splitRatio)}
 
@@ -1557,19 +1839,24 @@ export default function App() {
         onClearSelection={() => handleClearSelection(activePaneId)}
       />
 
-      {/* MT Manager-style MD3 Navigation Drawer (Bookmarks & Tools) */}
+      {/* MD3 Navigation Drawer (Bookmarks & Tools) */}
       <NavDrawer
         open={drawerOpen}
         bookmarks={bookmarks}
+        userBookmarkPaths={userBookmarkPaths}
         activePaneTitle={activePane.title}
         currentPath={activePane.currentPath}
         rootMode={rootMode}
+        privilegeMode={privilegeMode}
+        shizukuStatus={shizukuStatus}
         wifiRunning={wifiStatus?.running ?? false}
         onClose={() => setDrawerOpen(false)}
         onSelectBookmark={(path) => {
           setDrawerOpen(false);
           void loadPane(activePaneId, path);
         }}
+        onPinCurrentFolder={() => void handlePinCurrentFolder()}
+        onRemoveUserBookmark={(path) => void handleRemoveUserBookmark(path)}
         onOpenInstalledApps={() => {
           setDrawerOpen(false);
           setApkStudio({
@@ -1608,6 +1895,20 @@ export default function App() {
             initialTab: "sign",
           });
         }}
+        onOpenKeystoreManager={() => {
+          setDrawerOpen(false);
+          setKeystoreManagerOpen(true);
+        }}
+        onOpenStorageAnalyzer={() => {
+          setDrawerOpen(false);
+          setStorageAnalyzerOpen(true);
+        }}
+        onOpenDevToolbox={() => {
+          setDrawerOpen(false);
+          setDevToolboxOpen(true);
+        }}
+        onSelectPrivilegeMode={(mode) => void handleSelectPrivilegeMode(mode)}
+        onRequestShizuku={handleRequestShizuku}
         onToggleRootMode={(enabled) => void handleToggleRootMode(enabled)}
         onOpenSettings={() => {
           setDrawerOpen(false);
@@ -1621,10 +1922,16 @@ export default function App() {
         themeMode={themeMode}
         themeSeed={themeSeed}
         rootMode={rootMode}
+        privilegeMode={privilegeMode}
+        shizukuStatus={shizukuStatus}
+        systemMaterialYouAvailable={systemMaterialYouAvailable}
+        systemSeedHex={systemSeedHex}
         debugToolsEnabled={debugToolsEnabled}
         onClose={() => setSettingsOpen(false)}
         onChangeThemeMode={setThemeMode}
         onChangeThemeSeed={setThemeSeed}
+        onSelectPrivilegeMode={(mode) => void handleSelectPrivilegeMode(mode)}
+        onRequestShizuku={handleRequestShizuku}
         onToggleRootMode={(enabled) => void handleToggleRootMode(enabled)}
         onToggleDebugTools={setDebugToolsEnabled}
       />
@@ -1705,12 +2012,35 @@ export default function App() {
         onNotify={pushToast}
       />
 
+      <StorageAnalyzerModal
+        open={storageAnalyzerOpen}
+        rootPath={activePane.currentPath || "/"}
+        onClose={() => setStorageAnalyzerOpen(false)}
+        onNavigateToPath={(path) => {
+          setStorageAnalyzerOpen(false);
+          void loadPane(activePaneId, path);
+        }}
+        onChanged={() => void refreshBothPanes()}
+        onNotify={pushToast}
+      />
+
+      <DevToolboxModal
+        open={devToolboxOpen}
+        onClose={() => setDevToolboxOpen(false)}
+        onNotify={pushToast}
+      />
+
       {/* APK Studio Modal */}
       <ApkStudioModal
         open={apkStudio.open}
         apkPath={apkStudio.apkPath}
         initialTab={apkStudio.initialTab}
         targetPaneDir={oppositePane.currentPath || activePane.currentPath || "/"}
+        privilegeMode={privilegeMode}
+        selectedSigningKeyId={selectedSigningKeyId}
+        keystoreRefreshToken={keystoreRefreshToken}
+        onInstallApk={handleInstallApk}
+        onOpenKeystoreManager={() => setKeystoreManagerOpen(true)}
         onClose={() => setApkStudio((prev) => ({ ...prev, open: false }))}
         onOpenInCodeEditor={(virtualOrLocalPath) => {
           setApkStudio((prev) => ({ ...prev, open: false }));
@@ -1724,10 +2054,27 @@ export default function App() {
         onNotify={pushToast}
       />
 
+      {/* Keystore Manager Modal (z-index 90 — layers cleanly above APK Studio) */}
+      <KeystoreManagerModal
+        open={keystoreManagerOpen}
+        selectedKeyId={selectedSigningKeyId}
+        onSelectKey={(keyId) => {
+          setSelectedSigningKeyId(keyId);
+          setKeystoreRefreshToken((n) => n + 1);
+          setKeystoreManagerOpen(false);
+        }}
+        onClose={() => {
+          setKeystoreManagerOpen(false);
+          setKeystoreRefreshToken((n) => n + 1);
+        }}
+        onNotify={pushToast}
+      />
+
       {/* Code Editor, HEX Editor, Media/Font Viewer, SQLite, Network, Wi-Fi Share & Terminal */}
       <ToolsModalHost
         activeTool={activeTool}
         rootMode={rootMode}
+        privilegeMode={privilegeMode}
         onClose={handleCloseTool}
         onOpenVirtualPath={(pane, vfsPath) => {
           setActiveTool(null);

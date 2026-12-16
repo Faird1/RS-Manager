@@ -1,11 +1,12 @@
 pub mod archive;
 pub mod backend;
 pub mod local_fs;
+pub mod storage;
 pub mod tools;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 pub use backend::FsBackend;
 pub use local_fs::{default_bookmarks, LocalFs, DEFAULT_MAX_TEXT_BYTES};
@@ -13,19 +14,50 @@ pub use local_fs::{default_bookmarks, LocalFs, DEFAULT_MAX_TEXT_BYTES};
 use crate::editors::net_shell;
 use crate::error::CoreError;
 use crate::models::{
-    ArchiveFormat, BatchRenamePreviewItem, BatchRenameRule, DirDiffItem, DirListing,
-    EntryProperties, FileEntry, OpStats, SearchHit, SearchQuery, SortBy, TextDiffResult,
-    TextDocument,
+    ArchiveFormat, BatchRenamePreviewItem, BatchRenameRule, BookmarkPath, DirDiffItem, DirListing,
+    EntryProperties, FileEntry, OpStats, SearchHit, SearchQuery, SortBy, StorageAnalysis,
+    TextDiffResult, TextDocument,
 };
 
-static ROOT_MODE_ENABLED: AtomicBool = AtomicBool::new(false);
+const PRIV_NORMAL: u8 = 0;
+const PRIV_ROOT: u8 = 1;
+const PRIV_SHIZUKU: u8 = 2;
+
+static PRIVILEGE_MODE: AtomicU8 = AtomicU8::new(PRIV_NORMAL);
 
 pub fn set_root_mode(enabled: bool) {
-    ROOT_MODE_ENABLED.store(enabled, Ordering::SeqCst);
+    PRIVILEGE_MODE.store(
+        if enabled { PRIV_ROOT } else { PRIV_NORMAL },
+        Ordering::SeqCst,
+    );
 }
 
 pub fn get_root_mode() -> bool {
-    ROOT_MODE_ENABLED.load(Ordering::SeqCst)
+    PRIVILEGE_MODE.load(Ordering::SeqCst) == PRIV_ROOT
+}
+
+pub fn set_privilege_mode(mode: &str) -> Result<String, CoreError> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    let code = match normalized.as_str() {
+        "normal" => PRIV_NORMAL,
+        "root" => PRIV_ROOT,
+        "shizuku" => PRIV_SHIZUKU,
+        _ => {
+            return Err(CoreError::InvalidInput(format!(
+                "Invalid privilege mode '{mode}': expected 'normal', 'root', or 'shizuku'"
+            )));
+        }
+    };
+    PRIVILEGE_MODE.store(code, Ordering::SeqCst);
+    Ok(normalized)
+}
+
+pub fn get_privilege_mode() -> String {
+    match PRIVILEGE_MODE.load(Ordering::SeqCst) {
+        PRIV_ROOT => "root".to_string(),
+        PRIV_SHIZUKU => "shizuku".to_string(),
+        _ => "normal".to_string(),
+    }
 }
 
 /// Parses a virtual network path `"net://<conn_id><remote_path>"` into `(conn_id, remote_path)`.
@@ -412,4 +444,24 @@ pub fn diff_text_files(left_path: &str, right_path: &str) -> Result<TextDiffResu
 
 pub fn diff_directories(left_dir: &str, right_dir: &str) -> Result<Vec<DirDiffItem>, CoreError> {
     tools::diff_directories(left_dir, right_dir)
+}
+
+pub fn analyze_storage(path: &str, top_n: Option<usize>) -> Result<StorageAnalysis, CoreError> {
+    storage::analyze_storage(path, top_n)
+}
+
+pub fn clean_empty_dirs(path: &str, dry_run: bool) -> Result<Vec<String>, CoreError> {
+    storage::clean_empty_dirs(path, dry_run)
+}
+
+pub fn list_user_bookmarks() -> Result<Vec<BookmarkPath>, CoreError> {
+    storage::list_user_bookmarks()
+}
+
+pub fn add_user_bookmark(label: &str, path: &str) -> Result<Vec<BookmarkPath>, CoreError> {
+    storage::add_user_bookmark(label, path)
+}
+
+pub fn remove_user_bookmark(path: &str) -> Result<Vec<BookmarkPath>, CoreError> {
+    storage::remove_user_bookmark(path)
 }

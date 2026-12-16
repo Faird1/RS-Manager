@@ -11,6 +11,7 @@ export function ToolsModalHost(props: ToolsModalHostProps) {
   const {
     activeTool,
     rootMode,
+    privilegeMode,
     onClose,
     onOpenVirtualPath,
     onSwitchToHex,
@@ -83,6 +84,7 @@ export function ToolsModalHost(props: ToolsModalHostProps) {
         <TerminalModal
           currentDir={activeTool.currentDir}
           rootMode={rootMode}
+          privilegeMode={privilegeMode}
           onClose={onClose}
           onNotify={onNotify}
         />

@@ -447,6 +447,14 @@ fn load_or_generate_signing_material(
     }
 }
 
+pub(crate) fn builtin_signing_key_meta() -> Result<(String, String), CoreError> {
+    let material = load_or_generate_signing_material(None, None)?;
+    Ok((
+        material.cert.tbs_certificate.subject.to_string(),
+        material.cert_sha256,
+    ))
+}
+
 fn is_v1_signature_entry(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let Some(rest) = upper.strip_prefix("META-INF/") else {

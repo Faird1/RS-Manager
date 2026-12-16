@@ -26,16 +26,20 @@ import type {
   MediaPreview,
   NetConnectionConfig,
   OpStats,
+  PrivilegeMode,
   ReadTextFileRequest,
   RenameEntryRequest,
   SearchHit,
   SearchQuery,
   ShellCommandResult,
+  SigningKeyInfo,
   SortBy,
   SqliteDbOverview,
   SqliteTablePage,
+  StorageAnalysis,
   TextDiffResult,
   TextDocument,
+  TextTransformResult,
   TransferEntriesRequest,
   WifiShareStatus,
   WriteTextFileRequest,
@@ -632,7 +636,102 @@ export function run_shell_command(
 }
 
 // ============================================================================
-// 4. Existing Object-Style camelCase Wrappers (Backwards Compatibility)
+// 4. Storage Analyzer, User Bookmarks, Privilege Mode, Multi-Keystore & Toolbox
+// ============================================================================
+
+export function analyze_storage(
+  path: string,
+  top_n: number | null = null,
+): Promise<StorageAnalysis> {
+  return callCommand<StorageAnalysis>("analyze_storage", { path, top_n });
+}
+
+export function clean_empty_dirs(
+  path: string,
+  dry_run = false,
+): Promise<string[]> {
+  return callCommand<string[]>("clean_empty_dirs", { path, dry_run });
+}
+
+export function list_user_bookmarks(): Promise<BookmarkPath[]> {
+  return callCommand<BookmarkPath[]>("list_user_bookmarks", {});
+}
+
+export function add_user_bookmark(
+  label: string,
+  path: string,
+): Promise<BookmarkPath[]> {
+  return callCommand<BookmarkPath[]>("add_user_bookmark", { label, path });
+}
+
+export function remove_user_bookmark(path: string): Promise<BookmarkPath[]> {
+  return callCommand<BookmarkPath[]>("remove_user_bookmark", { path });
+}
+
+export function set_privilege_mode(mode: PrivilegeMode): Promise<PrivilegeMode> {
+  return callCommand<PrivilegeMode>("set_privilege_mode", { mode });
+}
+
+export function get_privilege_mode(): Promise<PrivilegeMode> {
+  return callCommand<PrivilegeMode>("get_privilege_mode", {});
+}
+
+export function list_signing_keys(): Promise<SigningKeyInfo[]> {
+  return callCommand<SigningKeyInfo[]>("list_signing_keys", {});
+}
+
+export function generate_signing_key(
+  name: string,
+  common_name: string,
+  organization: string,
+): Promise<SigningKeyInfo> {
+  return callCommand<SigningKeyInfo>("generate_signing_key", {
+    name,
+    common_name,
+    organization,
+  });
+}
+
+export function import_signing_key(
+  name: string,
+  key_pem: string,
+  cert_pem: string,
+): Promise<SigningKeyInfo> {
+  return callCommand<SigningKeyInfo>("import_signing_key", {
+    name,
+    key_pem,
+    cert_pem,
+  });
+}
+
+export function delete_signing_key(id: string): Promise<void> {
+  return callCommand<void>("delete_signing_key", { id });
+}
+
+export function sign_apk_with_key_id(
+  apk_path: string,
+  output_path: string | null = null,
+  key_id = "builtin-rs-manager",
+): Promise<ApkSignResult> {
+  return callCommand<ApkSignResult>("sign_apk_with_key_id", {
+    apk_path,
+    output_path,
+    key_id,
+  });
+}
+
+export function transform_text(
+  input: string,
+  operation: string,
+): Promise<TextTransformResult> {
+  return callCommand<TextTransformResult>("transform_text", {
+    input,
+    operation,
+  });
+}
+
+// ============================================================================
+// 5. Existing Object-Style camelCase Wrappers (Backwards Compatibility)
 // ============================================================================
 
 export function getBookmarks(): Promise<BookmarkPath[]> {

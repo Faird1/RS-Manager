@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import {
+  Binary,
   Columns2,
   Download,
   FileDiff,
@@ -8,8 +9,12 @@ import {
   Globe,
   HardDrive,
   Image,
+  KeyRound,
   LayoutGrid,
-  Palette,
+  PieChart,
+  Pin,
+  Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -18,6 +23,14 @@ import {
   X,
 } from "lucide-react";
 import type { BookmarkPath } from "../types";
+
+export type DrawerPrivilegeMode = "normal" | "root" | "shizuku";
+
+export interface ShizukuStatusSnapshot {
+  available: boolean;
+  binder_alive: boolean;
+  permission_granted: boolean;
+}
 
 export interface NavDrawerProps {
   open: boolean;
@@ -36,7 +49,23 @@ export interface NavDrawerProps {
   onOpenApkSigner: () => void;
   onToggleRootMode: (enabled: boolean) => void;
   onOpenSettings: () => void;
+  privilegeMode?: DrawerPrivilegeMode;
+  shizukuStatus?: ShizukuStatusSnapshot;
+  onSelectPrivilegeMode?: (mode: DrawerPrivilegeMode) => void;
+  onRequestShizuku?: () => void;
+  onOpenStorageAnalyzer?: () => void;
+  onOpenDevToolbox?: () => void;
+  onOpenKeystoreManager?: () => void;
+  onPinCurrentFolder?: () => void;
+  onRemoveUserBookmark?: (path: string) => void;
+  userBookmarkPaths?: string[];
 }
+
+const PRIVILEGE_OPTIONS: { id: DrawerPrivilegeMode; label: string }[] = [
+  { id: "normal", label: "Обычный" },
+  { id: "shizuku", label: "Shizuku" },
+  { id: "root", label: "Root" },
+];
 
 function normalizePath(p: string): string {
   if (!p) return "";
@@ -92,6 +121,16 @@ export function NavDrawer({
   onOpenApkSigner,
   onToggleRootMode,
   onOpenSettings,
+  privilegeMode,
+  shizukuStatus,
+  onSelectPrivilegeMode,
+  onRequestShizuku,
+  onOpenStorageAnalyzer,
+  onOpenDevToolbox,
+  onOpenKeystoreManager,
+  onPinCurrentFolder,
+  onRemoveUserBookmark,
+  userBookmarkPaths,
 }: NavDrawerProps) {
   useEffect(() => {
     if (!open) return;
@@ -104,14 +143,46 @@ export function NavDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  const normalizedCurrent = normalizePath(currentPath);
+
+  const userBookmarkSet = useMemo(() => {
+    const set = new Set<string>();
+    if (userBookmarkPaths) {
+      for (const p of userBookmarkPaths) {
+        set.add(normalizePath(p));
+      }
+    }
+    return set;
+  }, [userBookmarkPaths]);
+
+  const isCurrentBookmarked = useMemo(() => {
+    if (!normalizedCurrent) return false;
+    return bookmarks.some((bm) => normalizePath(bm.path) === normalizedCurrent);
+  }, [bookmarks, normalizedCurrent]);
+
   if (!open) return null;
 
-  const normalizedCurrent = normalizePath(currentPath);
+  const effectivePrivilege: DrawerPrivilegeMode =
+    privilegeMode ?? (rootMode ? "root" : "normal");
 
   const runAndClose = (fn: () => void) => {
     fn();
     onClose();
   };
+
+  const handleSelectPrivilege = (mode: DrawerPrivilegeMode) => {
+    if (onSelectPrivilegeMode) {
+      onSelectPrivilegeMode(mode);
+      return;
+    }
+    onToggleRootMode(mode === "root");
+  };
+
+  const shizukuBadgeState = shizukuStatus?.permission_granted
+    ? { tone: "ok" as const, label: "Shizuku: доступ выдан" }
+    : shizukuStatus?.binder_alive
+      ? { tone: "warn" as const, label: "Shizuku: нет разрешения" }
+      : { tone: "muted" as const, label: "Shizuku: не запущен" };
 
   return (
     <div
@@ -154,14 +225,69 @@ export function NavDrawer({
         <nav className="md3-drawer__scroll" aria-label="Разделы RS Manager">
           {/* Section 1: Хранилища и закладки */}
           <section className="md3-drawer__section">
-            <h3 className="md3-drawer__section-title">Хранилища и закладки</h3>
+            <div className="md3-drawer__section-head">
+              <h3 className="md3-drawer__section-title">Хранилища и закладки</h3>
+              <button
+                type="button"
+                className="md3-drawer__pin-btn"
+                disabled={!onPinCurrentFolder || !normalizedCurrent || isCurrentBookmarked}
+                onClick={() => onPinCurrentFolder?.()}
+                aria-label="Закрепить текущую папку"
+                title={
+                  isCurrentBookmarked
+                    ? "Текущая папка уже в закладках"
+                    : "Закрепить текущую папку"
+                }
+              >
+                <Pin size={12} strokeWidth={2.2} aria-hidden="true" />
+                <span>Закрепить</span>
+              </button>
+            </div>
+
             {bookmarks.length === 0 ? (
               <div className="md3-drawer__empty">Нет доступных закладок</div>
             ) : (
               bookmarks.map((bm) => {
+                const normalizedBm = normalizePath(bm.path);
                 const isActive =
-                  normalizedCurrent !== "" &&
-                  normalizedCurrent === normalizePath(bm.path);
+                  normalizedCurrent !== "" && normalizedCurrent === normalizedBm;
+                const isUserBookmark =
+                  Boolean(onRemoveUserBookmark) && userBookmarkSet.has(normalizedBm);
+
+                if (isUserBookmark) {
+                  return (
+                    <div key={bm.path} className="md3-drawer__bookmark-row">
+                      <button
+                        type="button"
+                        className={`md3-drawer__item ${isActive ? "is-active" : ""}`}
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => runAndClose(() => onSelectBookmark(bm.path))}
+                        title={bm.path}
+                      >
+                        <span className="md3-drawer__item-icon">
+                          <BookmarkIcon path={bm.path} label={bm.label} />
+                        </span>
+                        <span className="md3-drawer__item-text">
+                          <span className="md3-drawer__item-label">{bm.label}</span>
+                          <span className="md3-drawer__item-sub md3-mono">
+                            {bm.path}
+                          </span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="md3-drawer__unpin-btn"
+                        onClick={() => onRemoveUserBookmark?.(bm.path)}
+                        aria-label={`Открепить закладку ${bm.label}`}
+                        title="Открепить закладку"
+                      >
+                        <X size={14} strokeWidth={2.2} aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                }
+
                 return (
                   <button
                     key={bm.path}
@@ -226,6 +352,27 @@ export function NavDrawer({
                 </span>
               </span>
             </button>
+
+            <button
+              type="button"
+              className="md3-drawer__item"
+              disabled={!onOpenKeystoreManager}
+              onClick={() =>
+                onOpenKeystoreManager && runAndClose(onOpenKeystoreManager)
+              }
+            >
+              <span className="md3-drawer__item-icon">
+                <KeyRound size={18} strokeWidth={1.9} aria-hidden="true" />
+              </span>
+              <span className="md3-drawer__item-text">
+                <span className="md3-drawer__item-label">
+                  Менеджер ключей (Keystore)
+                </span>
+                <span className="md3-drawer__item-sub">
+                  RSA-2048, X.509 и импорт PEM
+                </span>
+              </span>
+            </button>
           </section>
 
           <div className="md3-drawer__divider" />
@@ -277,6 +424,47 @@ export function NavDrawer({
           {/* Section 4: Инструменты */}
           <section className="md3-drawer__section">
             <h3 className="md3-drawer__section-title">Инструменты</h3>
+
+            <button
+              type="button"
+              className="md3-drawer__item"
+              disabled={!onOpenStorageAnalyzer}
+              onClick={() =>
+                onOpenStorageAnalyzer && runAndClose(onOpenStorageAnalyzer)
+              }
+            >
+              <span className="md3-drawer__item-icon">
+                <PieChart size={18} strokeWidth={1.9} aria-hidden="true" />
+              </span>
+              <span className="md3-drawer__item-text">
+                <span className="md3-drawer__item-label">
+                  Анализ хранилища и очистка
+                </span>
+                <span className="md3-drawer__item-sub">
+                  Крупные файлы и пустые папки
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="md3-drawer__item"
+              disabled={!onOpenDevToolbox}
+              onClick={() => onOpenDevToolbox && runAndClose(onOpenDevToolbox)}
+            >
+              <span className="md3-drawer__item-icon">
+                <Binary size={18} strokeWidth={1.9} aria-hidden="true" />
+              </span>
+              <span className="md3-drawer__item-text">
+                <span className="md3-drawer__item-label">
+                  Конвертер / Хеши / Base64
+                </span>
+                <span className="md3-drawer__item-sub">
+                  Base64, HEX, MD5, SHA-256, JSON
+                </span>
+              </span>
+            </button>
+
             <button
               type="button"
               className="md3-drawer__item"
@@ -288,7 +476,7 @@ export function NavDrawer({
               <span className="md3-drawer__item-text">
                 <span className="md3-drawer__item-label">Терминал (Shell)</span>
                 <span className="md3-drawer__item-sub">
-                  Командная строка и su
+                  Командная строка, Shizuku и su
                 </span>
               </span>
             </button>
@@ -317,31 +505,59 @@ export function NavDrawer({
           {/* Section 5: Система */}
           <section className="md3-drawer__section">
             <h3 className="md3-drawer__section-title">Система</h3>
-            <div className="md3-drawer__switch-row">
-              <div className="md3-drawer__brand">
-                <span className="md3-drawer__item-icon">
-                  <ShieldAlert size={18} strokeWidth={1.9} aria-hidden="true" />
+
+            <div className="md3-drawer__priv-card">
+              <div className="md3-drawer__priv-header">
+                <span className="md3-drawer__priv-title">
+                  {effectivePrivilege === "root" ? (
+                    <ShieldAlert size={15} strokeWidth={2} aria-hidden="true" />
+                  ) : (
+                    <Shield size={15} strokeWidth={2} aria-hidden="true" />
+                  )}
+                  <span>Режим доступа</span>
                 </span>
-                <div className="md3-drawer__item-text">
-                  <span className="md3-drawer__item-label">
-                    Режим Root (su)
-                  </span>
-                  <span className="md3-drawer__item-sub">
-                    Привилегированный доступ
-                  </span>
-                </div>
               </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={rootMode}
-                aria-label="Переключить режим Root"
-                className={`md3-switch ${rootMode ? "is-checked" : ""}`}
-                onClick={() => onToggleRootMode(!rootMode)}
+              <div
+                className="md3-segmented md3-drawer__priv-segmented"
+                role="radiogroup"
+                aria-label="Выбор режима привилегий"
               >
-                <span className="md3-switch__thumb" />
-              </button>
+                {PRIVILEGE_OPTIONS.map((opt) => {
+                  const selected = effectivePrivilege === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`md3-segmented-btn ${selected ? "is-selected" : ""}`}
+                      onClick={() => handleSelectPrivilege(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="md3-drawer__shizuku-row">
+                <span
+                  className={`md3-status-pill md3-status-pill--${shizukuBadgeState.tone}`}
+                >
+                  <span className="md3-status-pill__dot" aria-hidden="true" />
+                  <span>{shizukuBadgeState.label}</span>
+                </span>
+
+                {onRequestShizuku && !shizukuStatus?.permission_granted && (
+                  <button
+                    type="button"
+                    className="md3-drawer__shizuku-btn"
+                    onClick={onRequestShizuku}
+                  >
+                    Запросить
+                  </button>
+                )}
+              </div>
             </div>
 
             <button
@@ -350,12 +566,12 @@ export function NavDrawer({
               onClick={() => runAndClose(onOpenSettings)}
             >
               <span className="md3-drawer__item-icon">
-                <Palette size={18} strokeWidth={1.9} aria-hidden="true" />
+                <Settings size={18} strokeWidth={1.9} aria-hidden="true" />
               </span>
               <span className="md3-drawer__item-text">
-                <span className="md3-drawer__item-label">Настройки темы</span>
+                <span className="md3-drawer__item-label">Настройки</span>
                 <span className="md3-drawer__item-sub">
-                  Material You, светлая/тёмная палитра
+                  Material You, тема и параметры
                 </span>
               </span>
             </button>
